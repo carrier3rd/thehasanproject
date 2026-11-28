@@ -391,3 +391,19 @@ def test_ledger_rotates_once_read(w, monkeypatch):
     w.alive.add(6)
     g, _ = w.watch(T0 + 60, [])
     assert "b" in g.st["open"]
+
+
+def test_a_resume_that_fails_at_once_is_a_new_entry(w):
+    """A job that fails within seconds and is restarted in the same minute: the resumed run's failure must not be
+    merged into the first entry (their start times are close), or that entry would stay 'resuming' for ever."""
+    t = lambda **kw: task("VOD features", **kw)
+    w.watch(T0, [t(last=T0 - 2 * H, result=0, next_=T0 + 14 * H)])
+    g, res = w.watch(T0 + 60, [t(last=T0 + 30, result=1, next_=T0 + 14 * H)])     # failed in seconds
+    assert w.started == ["VOD features"] and res["open"][0]["state"] == "resuming"
+    g, res = w.watch(T0 + 900, [t(last=T0 + 61, result=1, next_=T0 + 14 * H)])    # the resume failed too
+    first, second = [e for e in g.entries if e["kind"] == "half-run"]
+    assert first["state"] == "done" and "stopped too" in first["outcome"]
+    assert second["state"] == "waiting" and "back-off" in second["actions"][-1]["what"]
+    g, res = w.watch(T0 + 3 * H, [t(last=T0 + 2 * H, result=0, next_=T0 + 14 * H)])    # a later restart works
+    second = [e for e in g.entries if e["kind"] == "half-run"][1]
+    assert res["open"] == [] and second["outcome"].startswith("finished later")

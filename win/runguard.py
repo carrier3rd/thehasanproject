@@ -465,6 +465,8 @@ class Guard:
             if e["job"] != job or (open_only and e["state"] == "done") or e["kind"] == "warning":
                 continue
             s = parse_t(e.get("started"))
+            if started and started >= (parse_t(e.get("detected")) or 0):
+                continue                              # it started after this entry was written: another run
             if started and s and abs(s - started) <= SAME_RUN_S:
                 return e
         return None
@@ -499,7 +501,7 @@ class Guard:
             if kind != "planned-shutdown":
                 for prev in self.entries:             # an earlier half run this run was continuing: it stopped too
                     if prev["job"] == job and prev["state"] in ("resuming", "scheduled") and prev["kind"] != "warning" \
-                            and (parse_t(prev.get("started")) or 0) < (started or self.now) - SAME_RUN_S:
+                            and (parse_t(prev.get("detected")) or 0) <= (started or self.now):
                         prev["state"] = "done"
                         prev["outcome"] = f"the run that continued it (started {fmt_t(started)}) stopped too: see that entry"
             hb = self.st["hb"].get(job) or {}
@@ -531,7 +533,7 @@ class Guard:
             s = parse_t(e.get("started")) or parse_t(e.get("detected")) or 0
             if s > started + SAME_RUN_S:
                 continue
-            same = abs(s - started) <= SAME_RUN_S
+            same = abs(s - started) <= SAME_RUN_S and started < (parse_t(e.get("detected")) or 0)
             e["state"] = "done"
             if e["kind"] == "warning":
                 e["outcome"] = "it ended OK before the limit"

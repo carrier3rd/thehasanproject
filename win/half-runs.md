@@ -66,8 +66,9 @@ look), **snapshot** (taken before a planned shutdown) and **done** (see the outc
    - 41 or 6008: unexpected (power loss, a crash, a hard reset);
    - 1074: planned (which process, for example Windows Update);
    - a request written by `notice`.
-4. Not a half run but a **warning**: a run within 30 minutes of its time limit (15 minutes for a 1-hour limit).
-   Limits under an hour are not watched. The warning says whether the job will stop itself in time (wrapped jobs with
+4. Not a half run but a **warning**: a run close to its time limit, meaning 30 minutes or 10% of the limit, whichever
+   is more, and at most a quarter of the limit. For example: 48 minutes before an 8 h limit, 2 hours before a 20 h
+   limit, 15 minutes before a 1 h limit. Limits under an hour are not watched. The warning says whether the job will stop itself in time (wrapped jobs with
    a budget) or will be killed and then resumed.
 
 The first pass after the watchdog is installed only records what it sees, so older results are not reported.
