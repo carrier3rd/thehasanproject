@@ -379,3 +379,15 @@ def test_hub_step_skips_when_asked_to_stop(tmp_path, monkeypatch):
     monkeypatch.setattr(hub.subprocess, "run", lambda *a, **k: called.append(a))
     assert hub.step("pipeline/reel.py", "build") is False
     assert called == [] and hub.SKIPPED == ["pipeline/reel.py build"] and "reboot" in hub.STOPPED[0]
+
+
+def test_ledger_rotates_once_read(w, monkeypatch):
+    monkeypatch.setattr(runguard, "ROTATE_BYTES", 100)
+    w.ledger({"ev": "start", "run": "a", "job": "ss-dgg-site", "t": runlog.iso(T0 - 60), "pid": 5, "created": 1},
+             {"ev": "end", "run": "a", "job": "ss-dgg-site", "t": runlog.iso(T0 - 30), "rc": 0})
+    g, _ = w.watch(T0, [])
+    assert (w.d / "runs.1.jsonl").exists() and not (w.d / "runs.jsonl").exists() and g.st["offset"] == 0
+    w.ledger({"ev": "start", "run": "b", "job": "ss-dgg-site", "t": runlog.iso(T0), "pid": 6, "created": 1})
+    w.alive.add(6)
+    g, _ = w.watch(T0 + 60, [])
+    assert "b" in g.st["open"]

@@ -51,6 +51,7 @@ HUB = Path(__file__).resolve().parent.parent
 CAP = 3                                    # restarts per job per day
 BACKOFF_MIN = (0, 30, 120)                 # wait before restart 1, 2, 3 (minutes after the previous restart)
 SAME_RUN_S = 180                           # a ledger start and a task start this close are the same run
+ROTATE_BYTES = 20e6                        # runs.jsonl and heartbeats.jsonl move to *.1.jsonl past this size
 CUT = "cut by the shutdown/restart"        # replaced at the first pass after the boot by what the System log says
 WARN_MIN, WARN_FRAC = 30, 0.10             # near-limit warning: this many minutes, or this share of the limit, left
 PREFIXES = ("VOD ", "socialscope ")        # tasks watched even when they are not in JOBS (flag only)
@@ -552,6 +553,11 @@ class Guard:
             data = f.read()
         cut = data.rfind(b"\n") + 1               # a line still being written is read next pass
         self.st["offset"] = off + cut
+        if self.st["offset"] == size and size > ROTATE_BYTES:   # all read: start a new file (writers hold the lock)
+            with runlog.locked(str(p)):
+                if p.stat().st_size == size:
+                    os.replace(p, p.with_name("runs.1.jsonl"))
+                    self.st["offset"] = 0
         evs = []
         for line in data[:cut].splitlines():
             try:
@@ -673,7 +679,7 @@ class Guard:
             lines.append(json.dumps({"job": job, **hb}, ensure_ascii=False, default=str))
         if lines:
             p = self.d / "heartbeats.jsonl"
-            if p.exists() and p.stat().st_size > 20e6:
+            if p.exists() and p.stat().st_size > ROTATE_BYTES:
                 os.replace(p, self.d / "heartbeats.1.jsonl")
             with open(p, "a", encoding="utf-8") as f:
                 f.write("\n".join(lines) + "\n")
@@ -1021,6 +1027,7 @@ def cmd_notice(a) -> int:
 
 
 def cmd_record(a) -> int:
+    lock = _single_pass_lock(Path(runlog.status_dir()), wait=60)     # not in the middle of a watchdog pass
     g = Guard()
     started = parse_t(a.started.replace(" ", "T")) if a.started else None
     stopped = parse_t(a.stopped.replace(" ", "T")) if a.stopped else None
@@ -1029,6 +1036,8 @@ def cmd_record(a) -> int:
     if a.outcome:
         e["state"], e["outcome"] = "done", a.outcome
     g.save()
+    if lock:
+        lock.close()
     print(f"recorded {e['id']} ({e['state']})")
     return 0
 
