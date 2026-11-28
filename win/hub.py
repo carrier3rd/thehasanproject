@@ -17,6 +17,9 @@ The laptop keeps its copy of the data as it was on Nov 26 and runs nothing for t
   python win/hub.py reddit          the weekly Reddit pull for Spotlight
   python win/hub.py update          git pull; restart the site when its code changed, re-register tasks when they changed
 
+Every command but update is a run in the job ledger (win/runlog.py) with a time budget under its task's limit; the
+watchdog (win/runguard.py) finds runs that were cut and resumes them. See win/half-runs.md.
+
 The site reads public.db, index/ and features/ from this folder: a fresh read-only connection per request, and the
 search index reloads itself when its files change, so a publish needs no restart (common.replace_file waits out the
 moment a request has public.db open; Windows refuses to replace an open file).
@@ -32,6 +35,11 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:                            # the run ledger the watchdog reads (win/runguard.py); a job runs without it if it breaks
+    import runlog
+except Exception:               # noqa: BLE001
+    runlog = None
 PY = str(ROOT / ".venv" / "Scripts" / "python.exe")
 STATE = ROOT / "logs" / "hub-state.json"
 LOG = ROOT / "logs" / f"hub-{time.strftime('%Y-%m-%d')}.log"
@@ -66,13 +74,41 @@ def save_state(st: dict) -> None:
     STATE.write_text(json.dumps(st, indent=1))
 
 
+# Each hub command's job name in the run ledger and its time budget in minutes: 20 minutes under the task's time limit
+# in win/tasks.ps1 (tests/test_runguard.py checks), so a long run stops itself between steps, and an Arctic Shift pull
+# between pages, instead of being killed by Task Scheduler part-way through a file (2026-11-28, win/half-runs.md).
+RUNGUARD = {"run": ("hub-publish", 160), "features": ("hub-features", 340), "reel": ("hub-reel", 340),
+            "reel-backfill": ("hub-reel-backfill", 460), "chatflags": ("hub-chatflags", 340),
+            "reddit": ("hub-reddit", 340)}
+RUN = None                      # this run in the ledger (runlog.Run), set by main()
+STOPPED: list[str] = []         # why the run stopped early, and the steps it skipped
+SKIPPED: list[str] = []
+
+
 def step(script: str, *args: str) -> bool:
-    say(f"--- {script} {' '.join(args)}")
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+    name = f"{script} {' '.join(args)}".strip()
+    if RUN is not None:
+        why = RUN.should_stop()            # a planned shutdown is pending, or the time budget is used up
+        if why:
+            if not STOPPED:
+                say(f"stopping at a safe point: {why}")
+                STOPPED.append(why)
+            say(f"--- skipped {name}")
+            SKIPPED.append(name)
+            return False
+        RUN.step(name)
+    say(f"--- {name}")
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", **(RUN.child_env() if RUN else {})}
     with open(LOG, "a", encoding="utf-8") as f:
         r = subprocess.run([PY, script, *args], cwd=ROOT, stdout=f, stderr=subprocess.STDOUT, env=env)
     if r.returncode != 0:
         say(f"!!! {script} failed (exit {r.returncode})")
+    if RUN is not None:
+        RUN.step_done(name, r.returncode == 0)
+        why = RUN.should_stop()            # the step itself may have stopped early for the same reason
+        if why and not STOPPED:
+            say(f"stopping at a safe point: {why}")
+            STOPPED.append(why)
     return r.returncode == 0
 
 
@@ -240,6 +276,11 @@ def update() -> int:
         r = subprocess.run(ps + ["-File", str(ROOT / "win" / "tasks.ps1"), "-Server"], capture_output=True, text=True,
                            timeout=300)
         say(r.stdout.strip() or r.stderr.strip())
+    if any(f in ("win/watchdog.ps1", "win/tasklib.ps1") for f in changed):
+        say("registering the watchdog tasks again (win/watchdog.ps1 changed)")
+        r = subprocess.run(ps + ["-File", str(ROOT / "win" / "watchdog.ps1"), "-Server"], capture_output=True,
+                           text=True, timeout=300)
+        say(r.stdout.strip() or r.stderr.strip())
     return 0
 
 
@@ -247,7 +288,8 @@ def publish(st: dict, sig: str) -> int:
     step("pipeline/align_chat.py")
     step("pipeline/build_db.py")
     if not step("pipeline/publish.py"):
-        say("!!! publish failed; public.db left unchanged")
+        say("publish skipped (stopping early); public.db left unchanged" if STOPPED else
+            "!!! publish failed; public.db left unchanged")
         return 1
     step("pipeline/embed.py")
     step("pipeline/latest.py")   # the home page's latest-stream section (claude -p, subscription); failure is not fatal
@@ -288,13 +330,24 @@ def main() -> int:
             say(f"!!! update: {e}")
             return 1
     say(f"=== hub {a.cmd} start")
+    global RUN
+    if runlog is not None and a.cmd in RUNGUARD:
+        job, budget = RUNGUARD[a.cmd]
+        r = runlog.Run(job, budget_minutes=budget)
+        why = r.blocked()
+        if why:                             # `runguard.py notice` before a planned restart: start nothing new
+            say(f"=== hub {a.cmd} not started: {why}")
+            return 0
+        RUN = r.start()
     try:
         rc = {"features": features, "reel": reel, "reel-backfill": reel_backfill, "chatflags": chatflags, "reddit": reddit,
               "update": update}.get(a.cmd, lambda: run(a.force))()
     except Exception as e:
         say(f"!!! {e}")
         rc = 1
-    say(f"=== hub {a.cmd} end (exit {rc})")
+    if RUN is not None:
+        RUN.end(rc, stopped=STOPPED[0] if STOPPED else None, skipped=SKIPPED)
+    say(f"=== hub {a.cmd} end (exit {rc})" + (f", stopped early: {STOPPED[0]}" if STOPPED else ""))
     return rc
 
 
