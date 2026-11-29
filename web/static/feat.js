@@ -113,11 +113,13 @@ const num = x => (x || 0).toLocaleString();
 const plural = (k, one, many) => `${num(k)} ${k === 1 ? one : (many || one + 's')}`;
 const subNames = o => Object.keys(o || {}).map(s => 'r/' + s).join(', ');
 function blindVolume(e) {
-  const cp = e.comments_period || {}, pp = e.posts_period || {}, out = [];
-  if (cp.days) out.push(`${plural(cp.comments, 'comment')} across ${plural(cp.distinct, 'distinct post')} (${subNames(cp.distinct_by_sub)})`);
-  if (pp.days) out.push(`${plural(pp.distinct, 'distinct post')} (${subNames(pp.distinct_by_sub)})` +
-    (e.comments_from ? `; comments not collected before ${shortDay(e.comments_from)}` : ''));
-  return out.join(' · ');
+  const cp = e.comments_period || {}, pp = e.posts_period || {}, from = e.comments_from ? shortDay(e.comments_from) : null;
+  const hasC = cp.distinct > 0, hasP = pp.distinct > 0;
+  const c = `${plural(cp.comments, 'comment')} across ${plural(cp.distinct, 'distinct post')} (${subNames(cp.distinct_by_sub)})`;
+  const p = `${plural(pp.distinct, 'distinct post')} (${subNames(pp.distinct_by_sub)})`;
+  if (hasC && hasP) return `${c}, plus ${plural(pp.distinct, 'distinct post')} before ${from}, when comments were not collected`;
+  if (hasC) return c;
+  return from ? `${p} (comments not collected before ${from})` : p;
 }
 function blindCheck(e) {
   const L = e.lines || {}, k = (L.mentions || []).length;
@@ -126,7 +128,7 @@ function blindCheck(e) {
   return k ? `${what}; ${k === 1 ? 'one discusses' : `${k} discuss`} this story.` : `${what}; none discuss this story.`;
 }
 function blindSummary(e) {
-  return `${blindVolume(e)} on ${plural(e.days, 'day')} he streamed, ${shortDay(e.from)} – ${shortDay(e.to)}. ` +
+  return `${blindVolume(e)}, on ${plural(e.days, 'day')} he streamed (${shortDay(e.from)} – ${shortDay(e.to)}). ` +
     `He spent ${e.hasan_minutes ? mins(e.hasan_minutes) : '0 min'} on it on those days. ${blindCheck(e)}`;
 }
 const lateLabel = e => e?.late?.days_after_peak != null ? `Covered late · ${e.late.days_after_peak} days after it peaked on Reddit` : 'Covered late';

@@ -1494,8 +1494,8 @@ def check_blindspots(cfg, st: dict, con, stories: dict, cands: dict[str, dict], 
                              f"compared days; limits {lim_on} and {lim_all})")
         else:
             res["status"] = "blindspot"
-        if res["status"] in ("blindspot", "late"):
-            res["chat"] = chat_mentions(cfg, con, s, days)
+        if res["status"] in ("blindspot", "late"):      # on the days the posts about it appeared: what the card names
+            res["chat"] = chat_mentions(cfg, con, s, set(per_day) or days)
     return results
 
 

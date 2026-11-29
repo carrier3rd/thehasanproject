@@ -590,17 +590,19 @@ const isoDay = d => plainDay((d || '').replace(/-/g, ''));
 const cnt = (k, one, many) => `${(k || 0).toLocaleString()} ${k === 1 ? one : (many || one + 's')}`;
 const subs = o => Object.keys(o || {}).map(x => 'r/' + x).join(', ');
 function blindCard(s) {
-  const e = s.evidence, cp = e.comments_period || {}, pp = e.posts_period || {}, vol = [];
-  if (cp.days) vol.push(`${cnt(cp.comments, 'comment')} across ${cnt(cp.distinct, 'distinct post')} (${subs(cp.distinct_by_sub)})`);
-  if (pp.days) vol.push(`${cnt(pp.distinct, 'distinct post')} (${subs(pp.distinct_by_sub)})` + (e.comments_from ? `; comments not collected before ${isoDay(e.comments_from)}` : ''));
+  const e = s.evidence, cp = e.comments_period || {}, pp = e.posts_period || {}, from = e.comments_from ? isoDay(e.comments_from) : null;
+  const vc = `${cnt(cp.comments, 'comment')} across ${cnt(cp.distinct, 'distinct post')} (${subs(cp.distinct_by_sub)})`;
+  const vp = `${cnt(pp.distinct, 'distinct post')} (${subs(pp.distinct_by_sub)})`;
+  const vol = cp.distinct > 0 && pp.distinct > 0 ? `${vc}, plus ${cnt(pp.distinct, 'distinct post')} before ${from}, when comments were not collected`
+    : cp.distinct > 0 ? vc : from ? `${vp} (comments not collected before ${from})` : vp;
   const L = e.lines || {}, ms = L.mentions || [];
   const what = `Checked ${cnt(L.total, 'transcript line')} that ${L.total === 1 ? 'uses' : 'use'} its keywords`;
   const lines = [!L.total ? 'No transcript line uses its keywords.' : ms.length ? `${what}; ${ms.length === 1 ? 'one discusses' : ms.length + ' discuss'} this story.` : `${what}; none discuss this story.`];
-  if (e.chat) lines.push(e.chat.n ? `His chat mentioned it ${cnt(e.chat.n, 'time')} on those days.` : 'His chat did not use its keywords on those days.');
+  if (e.chat) lines.push(e.chat.n ? `His chat used its keywords ${cnt(e.chat.n, 'time')} on those days.` : 'His chat did not use its keywords on those days.');
   const t = (e.instead || {}).topics || [];
   if (t.length) lines.push(`On its biggest days he spent ${t.map(x => `${hm(x.minutes)} on ${x.title}`).join(', ').replace(/, ([^,]*)$/, ' and $1')}.`);
   return { id: 'blindspot-' + s.id, kind: 'blind', date: e.peak ? `Peaked on Reddit ${dayLabel(e.peak.replace(/-/g, ''))}` : '', h: s.title,
-    ctx: `${vol.join(' · ')} on ${cnt(e.days, 'day')} he streamed, ${isoDay(e.from)} – ${isoDay(e.to)}. He spent ${e.hasan_minutes ? hm(e.hasan_minutes) : '0 min'} on it on those days.`,
+    ctx: `${vol}, on ${cnt(e.days, 'day')} he streamed (${isoDay(e.from)} – ${isoDay(e.to)}). He spent ${e.hasan_minutes ? hm(e.hasan_minutes) : '0 min'} on it on those days.`,
     lines, mentions: ms.slice(0, 2), link: `spotlight.html?story=${encodeURIComponent(s.id)}` };
 }
 function placeBlind() {

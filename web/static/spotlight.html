@@ -71,7 +71,7 @@
   </details>
 </main>
 <script src="common.js?v=2026112702"></script>
-<script src="feat.js?v=2026112801"></script>
+<script src="feat.js?v=2026112802"></script>
 <script>
 let data = null;
 const st = { badge: '', kind: '', q: '' };
@@ -255,7 +255,7 @@ function blindSection(d, redditDays, live) {
   if (ms.length) rows.push(el('ul', { class: 'segs' }, ...ms.map(m => el('li', {},
     el('a', { href: watchAt(m.video_id, m.t), text: `▶ ${niceDay(m.date)} at ${fmtTime(m.t)}` }), ` · ${m.speaker} · “${m.text}”`))));
   const c = e.chat || {};
-  rows.push(el('p', { text: c.n ? `His chat mentioned it ${plural(c.n, 'time')} on those days.` : 'His chat did not use its keywords on those days.' }));
+  rows.push(el('p', { text: c.n ? `His chat used its keywords ${plural(c.n, 'time')} on those days.` : 'His chat did not use its keywords on those days.' }));
   if (c.examples?.length) rows.push(el('ul', { class: 'bubbles' }, ...c.examples.map(t => el('li', { text: t }))));
   const ins = e.instead || {};
   if (ins.topics?.length) rows.push(el('p', {}, `On its biggest days (${ins.days.map(shortDay).join(', ')}) he streamed ${ins.hours} h and spent `,
