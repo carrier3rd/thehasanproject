@@ -249,19 +249,50 @@ def git(*args: str) -> str:
     return r.stdout.strip()
 
 
+def private_pull() -> list[str]:
+    """Fast-forward the private repo next to this one (private_dir); the files that changed. Never raises."""
+    try:
+        sys.path.insert(0, str(ROOT / "pipeline"))
+        import yaml
+        rel = (yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8")) or {}).get("private_dir")
+        d = (ROOT / rel).resolve() if rel else None
+        if d is None or not (d / ".git").exists():
+            return []
+        run = lambda *a: subprocess.run(["git", "-C", str(d), *a], capture_output=True, text=True, timeout=300)
+        old = run("rev-parse", "HEAD").stdout.strip()
+        r = run("pull", "-q", "--ff-only")
+        if r.returncode != 0:
+            say(f"!!! private repo pull failed (keeping its current files): {(r.stderr or r.stdout).strip()[:200]}")
+            return []
+        new = run("rev-parse", "HEAD").stdout.strip()
+        if new == old:
+            return []
+        changed = run("diff", "--name-only", old, new).stdout.split()
+        say(f"private repo updated {old[:7]} -> {new[:7]}: {len(changed)} file(s)")
+        return changed
+    except Exception as e:  # noqa: BLE001
+        say(f"!!! private repo pull: {e}")
+        return []
+
+
 def update() -> int:
     """What the old laptop's vod-update.timer did: pull the code, and restart only what the pull changed. Static pages
     need nothing (served from disk per request). Server code (pipeline/, web/, admin/): the site and admin daemons
-    are ended and keep_running starts them again within seconds. win/*.ps1: the tasks are registered again."""
+    are ended and keep_running starts them again within seconds. win/*.ps1: the tasks are registered again.
+    The private repo (settings, opt-outs) is pulled too, as the laptop did (2026-11-28: the server's copy had fallen
+    behind); a change to its config.yaml restarts the site and admin app, which read it at start."""
+    private = private_pull()
     old = git("rev-parse", "HEAD")
     git("pull", "-q", "--ff-only")
     new = git("rev-parse", "HEAD")
-    if new == old:
+    if new == old and not private:
         return 0
-    changed = git("diff", "--name-only", old, new).splitlines()
-    say(f"updated {old[:7]} -> {new[:7]}: {len(changed)} file(s)")
+    changed = git("diff", "--name-only", old, new).splitlines() if new != old else []
+    if new != old:
+        say(f"updated {old[:7]} -> {new[:7]}: {len(changed)} file(s)")
     ps = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass"]
     code = [f for f in changed if f.endswith(".py") and f.split("/")[0] in ("pipeline", "web", "admin")]
+    code += [f"private/{f}" for f in private if f == "config.yaml"]
     if code:
         say("restarting the site and the admin app (their code changed)")
         subprocess.run(ps + ["-Command", "Get-CimInstance Win32_Process | ? { $_.CommandLine -match 'uvicorn' -and $_.CommandLine -notmatch "
