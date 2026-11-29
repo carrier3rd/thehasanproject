@@ -190,6 +190,8 @@ body.notes .note { display: block }
 /* Phones (owner, Nov 29 2026: "too much info for a casual viewer"): long lists show their first few items with a
    "Show all" button, the side panels go below the feed, and the extras (hours chart, topic search) are left out. */
 .clamped { display: none !important }
+.padsegs { margin-top: 10px } .padsegs > summary { cursor: pointer; color: var(--ink-2); font-weight: 600; padding: 8px 2px }
+.padsegs .segs { margin-top: 6px } .stat.pad .v { color: var(--ink-2) }
 .showall { display: block; margin: 4px 0 8px }
 @media (max-width: 640px) {
   .rail { order: 1 }
@@ -223,6 +225,8 @@ body.notes .note { display: block }
       <div class="stat"><div class="k">Iowa blast</div><div class="v">0.5 h</div><div class="s">Army lead azide detonation</div></div>
     </div>
     <ol class="segs" id="segs" aria-label="What happened, in order"></ol>
+    <details class="more padsegs" id="segs-more" hidden><summary id="segs-more-sum">Also on stream</summary>
+      <ol class="segs" id="segs-pad" aria-label="Games and chatting, in order"></ol></details>
     <p class="small">Times are estimates from the transcript. Each button opens the stream at that moment.</p>
   </section>
 
@@ -489,10 +493,25 @@ function answer(k) {
 }
 $('#q-copy').addEventListener('click', e => copy($('#q-grid').textContent, e.currentTarget));
 
-function drawSegs(vid, segs) {
-  $('#segs').replaceChildren(...segs.map(([t, h, cat, p]) => el('li', {},
+// Padding (owner, Nov 29 2026): games, chatting with chat and other filler are folded into one list under the main
+// timeline, so the front page leads with the news, politics and drama. A stream that is all padding shows it as is.
+const PADDING = new Set(['Gaming', 'Chat', 'Other']);
+function segItem(vid, [t, h, cat, p]) {
+  return el('li', {},
     el('a', { class: 't', href: `${BASE}?v=${encodeURIComponent(vid)}&t=${t}`, target: '_blank', rel: 'noopener', 'aria-label': `Watch ${h} at ${ts(t)}` }, '▶ ' + ts(t)),
-    el('div', { class: 'what' }, el('b', { text: h }), el('span', { class: 'cat', text: cat }), p ? el('p', { text: p }) : null))));
+    el('div', { class: 'what' }, el('b', { text: h }), el('span', { class: 'cat', text: cat }), p ? el('p', { text: p }) : null));
+}
+function drawSegs(vid, segs, padHours) {
+  const main = segs.filter(s => !PADDING.has(s[2])), pad = segs.filter(s => PADDING.has(s[2]));
+  const fold = main.length > 0 && pad.length > 0;
+  $('#segs').replaceChildren(...(fold ? main : segs).map(s => segItem(vid, s)));
+  const more = $('#segs-more');
+  more.hidden = !fold;
+  if (!fold) { $('#segs-pad').replaceChildren(); return; }
+  const kinds = [...new Set(pad.map(s => s[2]))].map(c => ({ Gaming: 'games', Chat: 'chatting with chat', Other: 'other' })[c]);
+  $('#segs-more-sum').textContent = `Also on stream: ${kinds.join(', ')} · ${pad.length} part${pad.length === 1 ? '' : 's'}` +
+    (padHours ? ` · ${padHours.toFixed(1)} h` : '');
+  $('#segs-pad').replaceChildren(...pad.map(s => segItem(vid, s)));
 }
 
 // The section above is a static fallback (Nov 25). latest.py writes the newest stream's section after every publish;
@@ -510,11 +529,19 @@ async function loadLatest() {
   const hours = (L.duration || 0) / 3600;
   $('#latest-when').textContent = ['Latest stream', dayLabel(L.upload_date), hours ? hours.toFixed(1) + ' hours' : ''].filter(Boolean).join(' · ');
   $('#latest-h').textContent = L.headline;
-  const topics = (L.topics || []).slice(0, 4);
-  if (topics.length) $('#latest-stats').replaceChildren(...topics.map(t => el('div', { class: 'stat' },
+  // a topic is padding when every part filed under it is padding (games, chat, other); padding topics share one tile
+  const cats = {};
+  for (const s of L.segments) (cats[s.topic] = cats[s.topic] || new Set()).add(s.category);
+  const isPad = t => cats[t.name] && [...cats[t.name]].every(c => PADDING.has(c));
+  const real = (L.topics || []).filter(t => !isPad(t)), padT = (L.topics || []).filter(isPad);
+  const padHours = padT.reduce((a, t) => a + (+t.hours || 0), 0);
+  let topics = real.slice(0, padT.length && real.length ? 3 : 4);
+  if (padT.length && real.length) topics.push({ name: 'Games & chat', hours: padHours, note: padT.map(t => t.name).slice(0, 3).join(', ') });
+  if (!real.length) topics = (L.topics || []).slice(0, 4);
+  if (topics.length) $('#latest-stats').replaceChildren(...topics.map(t => el('div', { class: 'stat' + (t.name === 'Games & chat' ? ' pad' : '') },
     el('div', { class: 'k', text: t.name }), el('div', { class: 'v', text: (+t.hours).toFixed(1) + ' h' }), el('div', { class: 's', text: t.note || '' }))));
   $('#latest-stats').hidden = !topics.length; $('#latest-stats').dataset.n = String(topics.length);
-  drawSegs(L.video_id, L.segments.map(s => [s.t, s.title, s.category, s.summary]));
+  drawSegs(L.video_id, L.segments.map(s => [s.t, s.title, s.category, s.summary]), real.length ? padHours : 0);
 }
 
 // ---------------------------------------------------------------- built from the fact-check data (Nov 27 2026)
