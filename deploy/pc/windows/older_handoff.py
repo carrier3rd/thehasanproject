@@ -24,6 +24,13 @@ trim_suspect_hours and its day logs here, gets a chat bundle in older/handoff/<i
 The hub puts both in data/chat/ (never replacing a file); align_chat.py reads the start and anchors from the .sync.json
 because the stream's meta.json is not changed. The outcome is kept in handoff.json under the video's "chat" key.
 
+Trimmed uploads (owner OK 2026-11-29): a Whisper fit that is "ok" but has trim_suspect_hours is lined up piecewise
+(older_export.piecewise: one offset per stretch between cuts, each stretch's own fit at least as strong as a whole
+video's must be, chat only where an offset is supported; validated in deploy/pc/sync_validate_piecewise.py). Its
+.sync.json also carries chat_mode "piecewise", chat_coverage (video seconds with chat), chat_hours and the stretches
+and cuts found; the rows are only those that land in a covered stretch through the anchors, as the hub maps them.
+Streams rejected as trimmed before this existed are tried once more (handoff.json chat "mode" says it was).
+
   python older_handoff.py run [--only YTID] [--dry-run]     everything finished and not sent yet
   python older_handoff.py chat [--only YTID] [--dry-run]    chat bundles for streams already in the hub
   python older_handoff.py status
@@ -149,11 +156,36 @@ def _older_modules():
     return ox, osy
 
 
-def aligned_chat(yt: str, rec: dict) -> tuple[dict, list[dict]] | None:
+def piecewise_chat(yt: str, rec: dict, words, chat, index) -> tuple[dict, list[dict]] | str:
+    """A trimmed upload's anchors and rows (older_export.piecewise) -> (chat info, rows) or why it gets no chat."""
+    ox, osy = _older_modules()
+    day = dt.date.fromisoformat(rec["date"])
+    dur = float(rec["duration"])
+    pw = ox.piecewise(words, chat, rec["offset_raw"], dur, index)
+    if pw["problem"]:
+        return f"piecewise: {pw['problem']}"
+    got = ox.piece_anchors(pw, ox.PIECE_LAG)
+    if not got:
+        return "piecewise: no stretch has an offset its own fit supports"
+    start, anchors, cov = got
+    covered = sum(b - a for a, b in cov)
+    if covered < ox.MIN_COVER:
+        return f"piecewise: only {covered / 60:.0f} min of the video could be lined up"
+    lo = start + min(a + o for (a, _), (_, o, _) in zip(cov, anchors)) - 60
+    hi = start + max(b + o for (_, b), (_, o, _) in zip(cov, anchors)) + 60
+    rows = [r for r in ox.chat_rows(day, lo, hi, start) if ox.covered(ox.to_transcript(anchors, r["t"]), cov)]
+    segs = [{"lo": s["lo"], "hi": s["hi"], "offset_raw": s["offset_raw"], "strength": s["strength"], "ok": s["ok"]}
+            for s in pw["segments"]]
+    return {"stream_start_unix": start, "chat_anchors": anchors, "windows": len(pw["windows"]), "mode": "piecewise",
+            "coverage": cov, "hours": ox.coverage_hours(cov), "covered_seconds": round(covered),
+            "segments": segs, "cuts": pw["cuts"], "lag_assumed": ox.PIECE_LAG}, rows
+
+
+def aligned_chat(yt: str, rec: dict) -> tuple[dict, list[dict]] | str | None:
     """Anchors and stream-clock chat rows from the cached captions (or, for a Whisper-mode record, the Whisper
     transcript) and day logs (never downloads anything). None when an input is not here or no 10-minute windows
     agree on an offset (a Whisper record then gets no chat; a caption record keeps the old single low-confidence
-    anchor)."""
+    anchor). A Whisper record with trim_suspect_hours goes piecewise (piecewise_chat): a str is why it gets none."""
     day = dt.date.fromisoformat(rec["date"])
     whisper = rec.get("source") == "whisper"
     words_file = OLDER / "transcripts" / f"yt_{yt}.json" if whisper else OLDER / "captions" / f"{yt}.json3.gz"
@@ -166,7 +198,10 @@ def aligned_chat(yt: str, rec: dict) -> tuple[dict, list[dict]] | None:
     d0, d1 = osy.chat_day(day, fetch=False), osy.chat_day(day + dt.timedelta(days=1), fetch=False)
     chat = [(t, w) for t, txt in (d0 or []) + (d1 or []) for w in set(osy.tok(txt))]
     dur = float(rec["duration"])
-    anchors, nwin = ox.anchors_for(words, chat, rec["offset_raw"], dur)
+    index = osy.chat_index(chat)
+    if whisper and rec.get("trim_suspect_hours"):
+        return piecewise_chat(yt, rec, words, chat, index)
+    anchors, nwin = ox.anchors_for(words, chat, rec["offset_raw"], dur, index)
     if whisper and anchors == [(0.0, 0.0, 0.3)]:
         return None
     start = rec["start_unix"]
@@ -197,7 +232,7 @@ def prepare(yt: str, rec: dict, doc: dict) -> tuple[Path, str]:
     chat = rows = None
     if ok:
         got = aligned_chat(yt, rec)
-        if got:
+        if got and not isinstance(got, str):
             chat, rows = got
         else:
             why = "captions or chat log not cached here: no chat"
@@ -217,7 +252,7 @@ def prepare(yt: str, rec: dict, doc: dict) -> tuple[Path, str]:
 
 
 def whisper_chat_plan(wrec: dict | None) -> tuple[bool, str]:
-    """(send chat?, why) for a Whisper-mode sync record: the caption rule (status ok, no trimmed hours), and every
+    """(send chat?, why) for a Whisper-mode sync record: status ok (a trimmed upload is lined up piecewise), and every
     UTC day the video spans must have its log here."""
     if not wrec:
         return False, "no Whisper sync yet"
@@ -226,8 +261,6 @@ def whisper_chat_plan(wrec: dict | None) -> tuple[bool, str]:
         why = {"weak": f"weak fit (strength {wrec.get('strength')}, needs 20)", "no_fit": "no fit",
                "no_chat_log": "no public chat log for the day", "no_transcript": "no transcript"}.get(status, status)
         return False, f"Whisper sync: {why}: no chat"
-    if wrec.get("trim_suspect_hours"):
-        return False, f"upload looks trimmed (hours {wrec['trim_suspect_hours']}): no chat"
     missing = set(wrec.get("chat_days_missing") or [])
     if missing:
         a = float(wrec["start_unix"])
@@ -235,16 +268,23 @@ def whisper_chat_plan(wrec: dict | None) -> tuple[bool, str]:
                  for t in (a, a + float(wrec.get("duration") or 0))}
         if spans & missing:
             return False, f"public chat log missing for {', '.join(sorted(spans & missing))}: no chat"
+    if wrec.get("trim_suspect_hours"):
+        return True, f"upload looks trimmed (hours {wrec['trim_suspect_hours']}): lined up piecewise"
     return True, CHAT_NOTE
 
 
 def sync_sidecar(wrec: dict, chat: dict) -> dict:
-    """data/chat/<id>.sync.json on the hub: what align_chat.py would otherwise read from the meta.json."""
-    return {"stream_start_unix": int(chat["stream_start_unix"]), "stream_start_source": WHISPER_SOURCE,
+    """data/chat/<id>.sync.json on the hub: what align_chat.py would otherwise read from the meta.json. A piecewise
+    one also says which stretches of the video have chat (chat_coverage, in video seconds; chat_hours)."""
+    side = {"stream_start_unix": int(chat["stream_start_unix"]), "stream_start_source": WHISPER_SOURCE,
             "chat_anchors": chat["chat_anchors"], "chat_source_note": CHAT_NOTE,
             "sync": {"source": "whisper", **{k: wrec.get(k) for k in ("status", "strength", "start_utc", "offset_raw",
                                                                      "trim_suspect_hours", "lag_assumed")},
                      "windows": chat.get("windows")}}
+    if chat.get("mode") == "piecewise":
+        side.update(chat_mode="piecewise", chat_coverage=chat["coverage"], chat_hours=chat["hours"])
+        side["sync"].update(lag_assumed=chat["lag_assumed"], segments=chat["segments"], cuts=chat["cuts"])
+    return side
 
 
 def prepare_chat(yt: str, wrec: dict) -> tuple[Path | None, str, int]:
@@ -253,6 +293,8 @@ def prepare_chat(yt: str, wrec: dict) -> tuple[Path | None, str, int]:
     if not ok:
         return None, why, 0
     got = aligned_chat(yt, wrec)
+    if isinstance(got, str):
+        return None, got + ": no chat", 0
     if not got:
         return None, "no 10-minute windows agree on an offset, or an input is missing here: no chat", 0
     chat, rows = got
@@ -267,7 +309,16 @@ def prepare_chat(yt: str, wrec: dict) -> tuple[Path | None, str, int]:
     files = {p.name: sha256(p) for p in sorted(folder.iterdir())}
     write(folder / "manifest.json", {"id": yt, "kind": "chat", "upload_date": dt.date.fromisoformat(wrec["date"]).strftime("%Y%m%d"),
                                      "files": files, "made": dt.datetime.now().isoformat(timespec="seconds")})
-    return folder, f"{len(rows)} messages, {len(chat['chat_anchors'])} anchor(s)", len(rows)
+    why = f"{len(rows)} messages, {len(chat['chat_anchors'])} anchor(s)"
+    if chat.get("mode") == "piecewise":
+        why += f", piecewise: chat for {fmt_spans(chat['coverage'])}"
+    return folder, why, len(rows)
+
+
+def fmt_spans(cov) -> str:
+    """[[lo, hi], ...] video seconds -> '0:00-4:20, 4:31-8:09'."""
+    hm = lambda t: f"{int(t // 3600)}:{int(t % 3600 // 60):02d}"  # noqa: E731
+    return ", ".join(f"{hm(a)}-{hm(b)}" for a, b in cov)
 
 
 def send_chat(yt: str, wrec: dict | None, state: dict, dry_run: bool = False) -> str:
@@ -278,12 +329,13 @@ def send_chat(yt: str, wrec: dict | None, state: dict, dry_run: bool = False) ->
         return "not in hub"
     t0 = dt.datetime.now()
     folder, why, n = prepare_chat(yt, wrec)
+    mode = {"mode": "piecewise"} if (wrec or {}).get("trim_suspect_hours") else {}
     if dry_run:
         if folder:
             shutil.rmtree(folder, ignore_errors=True)
         return f"{'ready' if folder else 'rejected'} ({why})"
     if folder is None:
-        ent["chat"] = {"status": "rejected", "why": why, "at": t0.isoformat(timespec="seconds")}
+        ent["chat"] = {"status": "rejected", "why": why, "at": t0.isoformat(timespec="seconds"), **mode}
         log(f"{yt} {ent.get('date')}: chat rejected ({why})")
         return "rejected"
     size = sum(p.stat().st_size for p in folder.iterdir() if p.name != "manifest.json")
@@ -295,23 +347,33 @@ def send_chat(yt: str, wrec: dict | None, state: dict, dry_run: bool = False) ->
     if status in ("bad_copy", "error", "incomplete", "not_loaded"):
         log(f"{yt}: hub chat intake {status}: {got.get('why')}; will retry")
         return status
+    side = json.loads((folder / f"{yt}.sync.json").read_text(encoding="utf-8"))
     shutil.rmtree(folder, ignore_errors=True)
     ent["chat"] = {"status": status, "why": got.get("why") or why, "messages": n, "bytes": size,
                    "strength": wrec.get("strength"), "seconds": round((dt.datetime.now() - t0).total_seconds(), 1),
-                   "at": t0.isoformat(timespec="seconds")}
+                   "at": t0.isoformat(timespec="seconds"), **mode}
+    if side.get("chat_coverage"):
+        ent["chat"].update(coverage=side["chat_coverage"], hours=side["chat_hours"])
     log(f"{yt} {ent.get('date')}: chat {status} ({ent['chat']['why']})")
     return status
 
 
+def retry_piecewise(ent: dict) -> bool:
+    """Rejected as trimmed before piecewise alignment existed (2026-11-29): worth one more try."""
+    c = ent.get("chat") or {}
+    return c.get("status") == "rejected" and "trimmed" in (c.get("why") or "") and c.get("mode") != "piecewise"
+
+
 def run_chat_all(only: str | None = None, dry_run: bool = False, stop=None) -> dict:
-    """Chat bundles for every stream in the hub that has a Whisper sync record and no chat outcome yet."""
+    """Chat bundles for every stream in the hub that has a Whisper sync record and no chat outcome yet (or was
+    rejected as trimmed before the piecewise mode: retry_piecewise)."""
     try:
         with lock():
             _, osy = _older_modules()
             wrecs = osy.whisper_records(str(OLDER / "sync_whisper.jsonl"))
             state = load_json(STATE, {})
             todo = [y for y, e in state.items() if e.get("status") == "in_hub" and y in wrecs
-                    and (not only or y == only) and (only or not e.get("chat"))]
+                    and (not only or y == only) and (only or not e.get("chat") or retry_piecewise(e))]
             todo.sort(key=lambda y: state[y].get("date", ""), reverse=True)
             counts: dict[str, int] = {}
             for y in todo:

@@ -143,14 +143,21 @@ def captions(ytid):
     return words
 
 
-def fit(words, chat, lo, hi, binsz):
-    fs = collections.Counter(w for _, w in words)
+def chat_index(chat):
+    """(common words, {rare word: [chat times]}) for fit(): the same for every fit against one chat, so callers that
+    fit many stretches against one chat build it once."""
     fd = collections.Counter(w for _, w in chat)
     common = {w for w, _ in fd.most_common(1500)}
     idx = collections.defaultdict(list)
     for t, w in chat:
         if w not in common:
             idx[w].append(t)
+    return common, idx
+
+
+def fit(words, chat, lo, hi, binsz, index=None):
+    fs = collections.Counter(w for _, w in words)
+    common, idx = index or chat_index(chat)
     v = collections.Counter()
     for t, w in words:
         if w in common or fs[w] > 15 or not (2 <= len(idx.get(w, [])) <= 400):
@@ -174,12 +181,14 @@ def align(words, chat, day, lag):
     """The vote over the whole video, then per hour (a re-upload with a cut shows hours that disagree).
     words: [(video_t, word)], chat: [(unix_t, word)]. -> fields for the sync record."""
     lo = dt.datetime(day.year, day.month, day.day, tzinfo=dt.timezone.utc).timestamp()
-    est, strength = fit(words, chat, lo - 86400, lo + 2 * 86400, 2)
+    index = chat_index(chat)
+    est, strength = fit(words, chat, lo - 86400, lo + 2 * 86400, 2, index)
     if est is None:
         return {"status": "no_fit"}
     hours = []
     for h in range(int(max(t for t, _ in words) // 3600) + 1):
-        e, s = fit([x for x in words if h * 3600 <= x[0] < (h + 1) * 3600], chat, est - 4 * 3600, est + 4 * 3600, 1)
+        e, s = fit([x for x in words if h * 3600 <= x[0] < (h + 1) * 3600], chat, est - 4 * 3600, est + 4 * 3600, 1,
+                   index)
         hours.append(None if e is None else [round(e - est, 1), round(s)])
     jumps = [i for i, x in enumerate(hours) if x and x[1] >= 8 and abs(x[0]) > 60]
     return dict(status="ok" if strength >= MIN_STRENGTH else "weak", strength=round(strength), offset_raw=round(est, 1),

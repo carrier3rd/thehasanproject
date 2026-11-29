@@ -85,13 +85,13 @@ def test_whisper_words_find_a_planted_start(osy, start):
     assert r["trim_suspect_hours"] == []
 
 
-def test_a_trimmed_upload_is_flagged_and_gets_no_chat(osy):
+def test_a_trimmed_upload_is_flagged_and_lined_up_piecewise(osy):
     start = MIDNIGHT + 19 * 3600
     video, chat = synth(start, cut=(3600.0, 600.0))
     r = osy.align(video, chat_tokens(osy, chat), DAY, osy.LAG_WHISPER)
     assert r["trim_suspect_hours"]
     ok, why = oh.whisper_chat_plan({**r, "date": str(DAY), "duration": 9000})
-    assert not ok and "trimmed" in why
+    assert ok and "trimmed" in why and "piecewise" in why          # tests/test_older_piecewise.py
 
 
 def test_weak_fits_get_no_chat(osy):
@@ -184,8 +184,7 @@ def test_chat_bundle_goes_to_the_hub_and_reaches_the_site(osy, tmp_path):
     assert side["stream_start_source"] == "whisper_sync" and side["chat_source_note"] == oh.CHAT_NOTE
     assert abs(side["stream_start_unix"] - start) <= 3 and side["sync"]["source"] == "whisper"
     assert all(abs(o) <= 3 for _, o, _ in side["chat_anchors"])
-    # a trimmed or weak record gives no bundle
-    assert oh.prepare_chat(yt, {**w, "trim_suspect_hours": [1]})[0] is None
+    # a weak record gives no bundle (a trimmed one goes piecewise: tests/test_older_piecewise.py)
     assert oh.prepare_chat(yt, {**w, "status": "weak"})[0] is None
 
     # the hub side
@@ -250,8 +249,8 @@ def test_send_chat_records_the_outcome_and_only_for_streams_in_the_hub(osy, monk
     assert state[yt]["chat"]["status"] == "in_hub" and state[yt]["chat"]["messages"] > 1000
     assert not (oh.OUT / yt).exists()
     state = {yt: {"status": "in_hub", "date": str(DAY)}}
-    assert oh.send_chat(yt, {**w, "trim_suspect_hours": [2]}, state) == "rejected"
-    assert "trimmed" in state[yt]["chat"]["why"] and len(sent) == 1
+    assert oh.send_chat(yt, {**w, "status": "weak"}, state) == "rejected"
+    assert "weak" in state[yt]["chat"]["why"] and "mode" not in state[yt]["chat"] and len(sent) == 1
     assert oh.send_chat(yt, w, {yt: {"status": "skipped"}}) == "not in hub"
     monkeypatch.setattr(oh, "hub_intake", lambda y: {"id": y, "status": "bad_copy", "why": "x"})
     state = {yt: {"status": "in_hub", "date": str(DAY)}}

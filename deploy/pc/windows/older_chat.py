@@ -7,8 +7,9 @@ no Whisper sync yet, newest stream first:
   2. line the video up with its Whisper words (older_sync.sync_whisper_one) -> one line in older/sync_whisper.jsonl.
 A day that failed (network or server error) or that no source has is tried again on the next run; after MAX_TRIES
 runs on different days the video is recorded as `no_chat_log`. Then older_handoff.run_chat_all() sends chat to the hub
-for every stream that passed (fit ok, no trimmed hours). Everything is resumable: a cut run loses at most the video in
-flight, which the next run redoes.
+for every stream that passed (fit ok; an upload with trimmed hours is lined up piecewise, one offset per stretch
+between its cuts, chat only where an offset is supported; the ones rejected as trimmed before that existed are tried
+once more). Everything is resumable: a cut run loses at most the video in flight, which the next run redoes.
 
 When: scheduled task "VOD older chat" (PC, 07:15 and 14:15 daily, time limit 4 h, budget BUDGET_MIN). It never works
 between 00:00 and 06:00 (night transcription) and stops by itself at STOP_AT. Run ledger: win/runlog.py (job

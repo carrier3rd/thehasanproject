@@ -251,8 +251,17 @@ function tick() {
     maxMsgs = Math.max(1, ...minutes.map(m => m.msgs));
   } catch (e) { /* no chat stats */ }
   if (video.embed_type === 'youtube') {   // older streams: a re-upload, and chat (if any) lined up from public logs
+    // stretches of 15+ minutes without chat (a re-upload's cuts or music it could not be lined up across, or a hole
+    // in the public log)
+    const gaps = [], end = Math.floor((video.duration || 0) / 60);
+    let prev = -1;
+    for (const m of [...minutes.map(x => x.minute), end + 1]) {
+      if (m - prev - 1 >= 15) gaps.push(`${fmtTime((prev + 1) * 60)}–${fmtTime(Math.min(m, end) * 60)}`);
+      prev = Math.max(prev, m);
+    }
     $('#srcnote').textContent = 'Source: YouTube re-upload of this stream. ' + (minutes.length
-      ? 'Chat: aligned from public logs (approximate, can be a few seconds off).'
+      ? 'Chat: aligned from public logs (approximate, can be a few seconds off).' + (gaps.length
+        ? ` No chat for ${gaps.join(', ')} (that part could not be lined up with the logs, or they have none).` : '')
       : 'No chat for this stream (its start time could not be lined up with the public chat logs).');
     $('#srcnote').hidden = false;
   }
