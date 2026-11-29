@@ -162,6 +162,10 @@ JOBS = {
             "kept. Restarted only between 00:00 and 05:30 (transcription runs at night; it stops itself at 06:00). By "
             "hand: Start-ScheduledTask 'VOD transcription run now'.",
         probes=[{"log": "~/vod-archive/logs/pc-status.txt"}, {"log": "~/vod-archive/logs/night-runner.log"}]),
+    "pc-ytdlp": dict(name="VOD yt-dlp update (PC)", tasks=["VOD yt-dlp update"], resumable=True, auto=False,
+                     how="daily 18:30, updates once a week (win/ytdlp_update.py); a rerun starts over, and a failed "
+                         "update is rolled back by the script itself. By hand: Start-ScheduledTask 'VOD yt-dlp update'.",
+                     probes=[]),
     "pc-manga": dict(name="Update manga reading list (PC)", tasks=["Update manga reading list"], resumable=False,
                      auto=False, how="weekly; not checked for resuming: look at it by hand.", probes=[]),
 }
