@@ -302,7 +302,7 @@ const CARDS = [
     ctx: 'He was explaining why liberal Zionists objected to his Ezra Klein interview. Just before this he called Zionism "vulgar ethno-nationalism" and "ethno-religious supremacism".',
   },
   { id: 'blindspot-layout', kind: 'blind', placeholder: true,
-    h: 'Blindspots are coming back',
+    h: 'Blindspots are being checked',
     ctx: 'Big stories on r/news, r/politics, r/worldnews and r/LivestreamFail that he never gave a segment, checked against the full transcripts.',
   },
   { id: 'zero-israelis', kind: 'false', date: 'Tue Nov 17', vid: 'v2931601927', t: 15444,
@@ -422,6 +422,10 @@ function card(c) {
     n.append(el('p', { class: 'small', text: c.vsNote }));
   }
   if (c.ctx) n.append(el('p', { text: c.ctx }));
+  for (const line of c.lines || []) n.append(el('p', { text: line }));
+  if (c.mentions && c.mentions.length) n.append(el('div', { class: 'fix' }, el('b', { text: c.mentions.length === 1 ? 'The one mention' : 'The mentions' }),
+    ...c.mentions.map(m => el('p', {}, el('a', { href: `${BASE}?v=${encodeURIComponent(m.video_id)}&t=${Math.max(0, Math.floor(m.t - 5))}`, target: '_blank', rel: 'noopener' },
+      `▶ ${dayLabel(m.date.replace(/-/g, ''))} at ${ts(m.t)}`), ` · “${m.text}”`))));
   if (c.more || c.src) n.append(el('details', { class: 'more' }, el('summary', { text: 'Full check and sources' }),
     el('div', { class: 'body' }, c.more ? el('p', { text: c.more }) : null,
       c.src ? el('ul', {}, ...c.src.map(([t, u]) => el('li', {}, el('a', { href: u, target: '_blank', rel: 'noopener', text: t })))) : null)));
@@ -430,6 +434,7 @@ function card(c) {
     share.addEventListener('click', () => copy(location.href.split('#')[0] + '#' + c.id, share));
     n.append(el('div', { class: 'foot' },
       c.vid ? el('a', { class: 'watch', href: `${BASE}?v=${c.vid}&t=${c.t}`, target: '_blank', rel: 'noopener' }, '▶ Watch at ', el('span', { class: 't', text: ts(c.t) })) : null,
+      c.link ? el('a', { class: 'watch', href: c.link }, 'See the evidence →') : null,
       share));
   }
   if (c.note) n.append(el('div', { class: 'note', html: c.note }));
@@ -570,7 +575,48 @@ async function loadWeek() {
     stat('Got right', el('div', { class: 'v', text: String(fs.length - nf - nm - nu) }), 'accurate or mostly accurate'),
     stat('On the record', el('div', { class: 'v', text: String(clips.length) }), 'clips on the Weekly page'));
   CARDS.splice(0, CARDS.length, ...clips.map(clipCard), ...bad.map(factCard), ...CARDS.filter(c => c.placeholder));
+  placeBlind();
+}
+
+// ---------------------------------------------------------------- blindspots (features.py, checked nightly)
+// Cards for the blindspots whose Reddit activity peaked in the week the feed shows, else the most recent ones. The
+// numbers lead with comments where they were collected (owner, Nov 28 2026). "Covered late" stories stay on Spotlight.
+let BLIND = [];
+const hm = m => m >= 90 ? `${(m / 60).toFixed(1)} h` : `${Math.round(m)} min`;
+const isoDay = d => plainDay((d || '').replace(/-/g, ''));
+const cnt = (k, one, many) => `${(k || 0).toLocaleString()} ${k === 1 ? one : (many || one + 's')}`;
+const subs = o => Object.keys(o || {}).map(x => 'r/' + x).join(', ');
+function blindCard(s) {
+  const e = s.evidence, cp = e.comments_period || {}, pp = e.posts_period || {}, vol = [];
+  if (cp.days) vol.push(`${cnt(cp.comments, 'comment')} across ${cnt(cp.distinct, 'distinct post')} (${subs(cp.distinct_by_sub)})`);
+  if (pp.days) vol.push(`${cnt(pp.distinct, 'distinct post')} (${subs(pp.distinct_by_sub)})` + (e.comments_from ? `; comments not collected before ${isoDay(e.comments_from)}` : ''));
+  const L = e.lines || {}, ms = L.mentions || [];
+  const what = `Checked ${cnt(L.total, 'transcript line')} that ${L.total === 1 ? 'uses' : 'use'} its keywords`;
+  const lines = [!L.total ? 'No transcript line uses its keywords.' : ms.length ? `${what}; ${ms.length === 1 ? 'one discusses' : ms.length + ' discuss'} this story.` : `${what}; none discuss this story.`];
+  if (e.chat) lines.push(e.chat.n ? `His chat mentioned it ${cnt(e.chat.n, 'time')} on those days.` : 'His chat did not use its keywords on those days.');
+  const t = (e.instead || {}).topics || [];
+  if (t.length) lines.push(`On its biggest days he spent ${t.map(x => `${hm(x.minutes)} on ${x.title}`).join(', ').replace(/, ([^,]*)$/, ' and $1')}.`);
+  return { id: 'blindspot-' + s.id, kind: 'blind', date: e.peak ? `Peaked on Reddit ${dayLabel(e.peak.replace(/-/g, ''))}` : '', h: s.title,
+    ctx: `${vol.join(' · ')} on ${cnt(e.days, 'day')} he streamed, ${isoDay(e.from)} – ${isoDay(e.to)}. He spent ${e.hasan_minutes ? hm(e.hasan_minutes) : '0 min'} on it on those days.`,
+    lines, mentions: ms.slice(0, 2), link: `spotlight.html?story=${encodeURIComponent(s.id)}` };
+}
+function placeBlind() {
+  const rest = CARDS.filter(c => c.kind !== 'blind' || (c.placeholder && !BLIND.length));
+  CARDS.splice(0, CARDS.length, ...rest.slice(0, 2), ...BLIND, ...rest.slice(2));
   drawChips(); drawFeed();
+}
+async function loadBlind() {
+  const d = await getJSON('/api/features/stories');
+  const all = (d.stories || []).filter(s => s.badge === 'blindspot' && s.evidence && s.evidence.peak);
+  if (!all.length) return;
+  const now = new Date(), sat = new Date(now); sat.setDate(now.getDate() - ((now.getDay() + 1) % 7 || 7));
+  const sun = new Date(sat); sun.setDate(sat.getDate() - 6);
+  const iso = x => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+  const rank = (a, b) => (b.evidence.comments || 0) - (a.evidence.comments || 0) || (b.evidence.posts || 0) - (a.evidence.posts || 0);
+  let pick = all.filter(s => s.evidence.peak >= iso(sun) && s.evidence.peak <= iso(sat)).sort(rank);
+  if (!pick.length) pick = [...all].sort((a, b) => b.evidence.peak.localeCompare(a.evidence.peak) || rank(a, b));
+  BLIND = pick.slice(0, 3).map(blindCard);
+  placeBlind();
 }
 
 drawSegs(LATEST, SEGS); drawChips(); drawFeed(); drawHours();
@@ -581,6 +627,7 @@ $('#checks-nov25').replaceChildren(...CHECKS_NOV25.map(card));
   try { const L = await getJSON('/api/features/latest'); day = L && L.upload_date; } catch (e) { /* the newest checked day */ }
   try { await loadChecks(day); } catch (e) { /* the hand-made fallback stays */ }
   try { await loadWeek(); } catch (e) { /* the hand-made fallback stays */ }
+  try { await loadBlind(); } catch (e) { /* the placeholder card stays */ }
   if (location.hash) { const t = document.getElementById(location.hash.slice(1)); if (t) t.scrollIntoView(); }
 })();
 try { const a = localStorage.getItem('mock-q2-2026-11-21'); if (a) answer(a); } catch (e) {}

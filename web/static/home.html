@@ -43,7 +43,7 @@
     This is an independent archive, not affiliated with Hasan Piker. <a href="about.html">About and corrections</a>.</p>
 </main>
 <script src="common.js?v=2026112702"></script>
-<script src="feat.js?v=2026112506"></script>
+<script src="feat.js?v=2026112801"></script>
 <script>
 function hubcard(kind, title, body, href, go, extra) {
   return el('a', { class: 'hubcard', href }, ...[el('span', { class: 'hk', text: kind }), el('h2', { text: title }),
@@ -81,10 +81,13 @@ async function spotCard() {
   const d = await feature('stories');
   if (!d || !d.stories.length) return null;
   const order = ['close_to_home', 'proximity_gap', 'blindspot', 'stream_focus'];
-  const s = order.map(b => d.stories.find(x => x.badge === b)).find(Boolean) || d.stories[0];
+  // checked blindspots first, the biggest skipped conversation first (covered-late stories stay on Spotlight)
+  const blind = d.stories.filter(x => x.badge === 'blindspot' && x.evidence).sort(blindRank)[0];
+  const s = blind || order.map(b => d.stories.find(x => x.badge === b)).find(Boolean) || d.stories[0];
   const label = { close_to_home: 'Blindspot · close to home', proximity_gap: 'Blindspot · proximity', blindspot: 'Blindspot', stream_focus: 'Stream focus' }[s.badge] || 'Spotlight';
-  return hubcard(label, s.title, `Hasan: ${s.hasan_minutes ? mins(s.hasan_minutes) : 'under a minute'} on stream. Reddit: ${s.reddit_mentions.toLocaleString()} posts and comments.`,
-    `spotlight.html?story=${s.id}`, s.badge ? 'See the evidence →' : 'Compare →');
+  const body = s.evidence ? blindSummary(s.evidence)
+    : `Hasan: ${s.hasan_minutes ? mins(s.hasan_minutes) : 'under a minute'} on stream. Reddit: ${s.reddit_mentions.toLocaleString()} posts and comments.`;
+  return hubcard(label, s.title, body, `spotlight.html?story=${s.id}`, s.badge ? 'See the evidence →' : 'Compare →');
 }
 
 async function chatCard() {

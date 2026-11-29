@@ -1,5 +1,6 @@
 """Featured content (features.py): topics, stories against Reddit, receipts and their review queue, Chat vs Hasan, the
 quiz, and the site endpoints. Claude is faked; nothing leaves the machine."""
+import datetime as dt
 import json
 import re
 import sqlite3
@@ -234,3 +235,133 @@ def test_fuzzy_names_survive_speech_to_text_spellings():
         assert re.search(features.fuzzy_pattern(kw), features.skeleton(heard)), (kw, heard)
     assert features.fuzzy_pattern("Gaza") is None                 # too short to match loosely: exact only
     assert not re.search(features.fuzzy_pattern("Alex Pretti"), features.skeleton("that was pretty good"))
+
+
+def test_loose_match_needs_whole_words_and_close_spelling():
+    # Nov 2026: the skeleton alone joined short common words into a keyword ("story should" -> Starshield)
+    assert features.loose_match("Starshield", "This story should be taken seriously, by the way.") is None
+    assert features.loose_match("Starshield", "it's true you should see it") is None
+    assert features.loose_match("Starshield", "SpaceX built Star Shield for the Pentagon") == "star shield"
+    assert features.loose_match("Ben-Gvir", "you all know Itamar Bengavir") == "bengavir"
+    assert features.loose_match("Alex Pretti", "killing two of our neighbors alex pretty renee good") == "alex pretty"
+    # digits and symbols are what make these keywords specific: exact matching only, never a loose skeleton
+    for kw in ("9/11", "Proposition 50", "H-1B visas", "F-35"):
+        assert features.fuzzy_pattern(kw) is None and features.loose_match(kw, kw) is None
+
+
+def _bs_fake(monkeypatch, line_about):
+    """A fake `claude -p` for the blindspot check: posts are about the story when the title names Trump; a transcript
+    hit is about it when the hit line contains `line_about`."""
+    calls = []
+
+    def run(args, input=None, **kw):
+        system = args[args.index("--system-prompt") + 1]
+        calls.append(system[:30])
+        if system == features.BS_POST_RUBRIC:
+            rows = [l.split(" | ", 3) for l in input.split("(number | subreddit | date | title):\n", 1)[1].splitlines() if l]
+            body = {"about": [int(r[0]) for r in rows if "Trump" in r[3]], "fit": True, "fit_reason": "world news"}
+        elif system == features.BS_LINE_RUBRIC:
+            hits = re.findall(r"^#(\d+) \|.*?\n.*?\n  >> [^:]+: (.*)$", input, re.M)
+            body = {"hits": [{"id": int(i), "about_story": line_about in t, "note": "x"} for i, t in hits]}
+        else:
+            raise AssertionError("unexpected prompt: " + system[:60])
+        out = {"type": "result", "subtype": "success", "is_error": False, "result": json.dumps(body),
+               "structured_output": body, "stop_reason": "end_turn"}
+        return NS(returncode=0, stdout=json.dumps(out) + "\n", stderr="")
+    monkeypatch.setattr("subprocess.run", run)
+    return calls
+
+
+def _bs_setup(feat, comments_each):
+    cfg, _ = feat
+    st = features.settings(cfg)
+    story = {"title": "Trump's push for US control of Greenland", "summary": "Trump pressed Denmark to sell Greenland.",
+             "keywords": ["Greenland"], "kind": "war_and_foreign_policy"}
+    days = ["2026-11-05", "2026-11-06", "2026-11-07"]
+
+    def post(pid, sub, d, title, link, h=12, **kw):
+        ts = int(dt.datetime.fromisoformat(f"{d}T{h:02d}:00:00+00:00").timestamp())
+        return {"id": pid, "sub": sub, "date": d, "ts": ts, "title": title, "score": 100, "comments": 0,
+                "url": f"https://www.reddit.com/r/{sub}/comments/{pid}/x/", "link": link, **kw}
+    posts = [post("n1", "news", days[0], "Trump says the US must own Greenland", "https://www.apnews.com/a/greenland?utm=x"),
+             post("n2", "news", days[0], "Trump: US must own Greenland", "https://apnews.com/a/greenland/amp", h=14),
+             post("n3", "news", days[0], "Trump renews demand that Denmark sell Greenland to US", "https://reuters.com/g1"),
+             post("n4", "news", days[1], "Greenland's leaders reject Trump offer", "https://bbc.co.uk/g2"),
+             post("p1", "politics", days[0], "Trump threatens tariffs on Denmark over Greenland", "https://nyt.com/g3"),
+             post("p2", "politics", days[1], "Senators push back on Trump's Greenland plan", "https://wapo.com/g4"),
+             post("p3", "politics", days[2], "Trump's Greenland envoy lands in Nuuk", "https://cnn.com/g5"),
+             post("p4", "politics", days[1], "Greenland shark found to live 400 years", "https://sci.org/g6"),
+             post("m1", "politics", days[0], "Daily Discussion Thread: Trump news", "https://reddit.com/r/politics/m1",
+                  thread=True)]
+    threads = {pid: {days[0]: comments_each} for pid in ("n1", "n2", "n3", "n4", "p1", "p2", "p3")}
+    threads["m1"] = {days[0]: 5000}                       # a generic thread's comments are never this story's
+    threads["elsewhere"] = {days[0]: 9000}               # comments in some other thread: not counted
+    return cfg, st, story, days, posts, threads
+
+
+def test_blindspot_volume_dedupes_posts_and_counts_thread_comments(feat):
+    cfg, st, story, days, posts, threads = _bs_setup(feat, 160)
+    v = features.volume(st, posts, threads, set(days), set(days), story["keywords"])
+    cp = v["comments_period"]
+    assert v["threads_left_out"] == 1                     # the daily discussion thread
+    assert cp["raw"] == 8 and cp["distinct"] == 7         # the AP story posted twice (query string, AMP) counts once
+    assert cp["comments"] == 7 * 160 and cp["comments_by_sub"] == {"news": 640, "politics": 480}
+    assert cp["breadth"] == 2 and cp["pass"] and v["pass"]
+    assert v["posts_period"]["days"] == 0 and not v["posts_period"]["pass"]   # the 100-post rule is not used here
+    # the gate: under 1,000 comments in the matched threads is not enough, however many posts
+    _, _, _, _, _, few = _bs_setup(feat, 100)
+    assert not features.volume(st, posts, few, set(days), set(days), story["keywords"])["pass"]
+    # before comment data exists, the owner's post rule applies, on distinct posts
+    lots = [dict(p, id=f"{p['id']}{i}", title=f"Trump Greenland w{i}a w{i}b w{i}c {p['id']}", link=f"https://x.org/{p['id']}/{i}",
+                 ts=p["ts"] + i) for p in posts[:5] for i in range(30)]
+    old = features.volume(st, lots, {}, set(days), set(), story["keywords"])
+    assert old["posts_period"]["distinct"] == 150 and old["pass"] and old["comments"] == 0
+
+
+def test_thread_comments_count_by_link_id(feat, tmp_path):
+    cfg, _ = feat
+    rd = tmp_path / "pulls"
+    day = 1793500000 + 4 * 86400                          # 2026-11-05 (UTC)
+    for sub in ("news", "politics", "worldnews", "LivestreamFail"):
+        rows = [{"id": f"{sub}{i}", "link_id": "t3_abc" if i < 3 else "t3_zzz", "body": "Greenland Greenland",
+                 "created_utc": day} for i in range(5)]
+        reddit_zip(rd / "broad" / "2026-11-03_to_2026-11-09" / f"r_{sub}_comments_2026-11-03_to_2026-11-09.zip", rows)
+    cfg["features"]["reddit_dir"] = str(rd)
+    counts, covered = features.thread_comments(cfg, features.settings(cfg))
+    assert counts["abc"] == {"2026-11-05": 12} and counts["zzz"] == {"2026-11-05": 8}
+    assert "2026-11-03" in covered and "2026-11-09" in covered
+
+
+def test_blindspot_check_confirms_mentions_and_spots_late_coverage(feat, monkeypatch):
+    cfg, st, story, days, posts, threads = _bs_setup(feat, 160)
+    con = reel.public_db(cfg)
+    stories = {"g1": story}
+
+    def hit(d, text):
+        return (d, "v1001", 1.0 + len(text), "Hasan", text[:200], text)
+    aired = {"g1": [hit(days[0], "Greenland is so cold, the shark there lives forever"),
+                    hit(days[1], "They want to buy Greenland now, that is insane"),
+                    hit("2026-10-01", "Greenland mentioned in some unrelated video")]}
+    calls = _bs_fake(monkeypatch, "buy Greenland")
+    cands = {"g1": {"days": days, "mins": {}}}
+    check = lambda: features.check_blindspots(cfg, st, con, stories, cands, aired, True, {"g1": posts},
+                                              (threads, set(days)))["g1"]
+    r = check()
+    assert r["status"] == "blindspot", r["reason"]
+    assert r["reddit"]["distinct"] == 6 and r["reddit"]["comments"] == 1120 and r["raw"]["raw"] == 8
+    assert [m["text"][:22] for m in r["lines"]["mentions"]] == ["They want to buy Green"] and r["lines"]["checked"] == 3
+    assert r["reddit"]["peak"] == days[0] and r["chat"]["n"] == 0
+    ev = features.evidence(r, {"on_both": {"hasan_minutes": 0}, "hasan_minutes": 0}, {}, {}, "g1")
+    assert ev["comments"] == 1120 and ev["posts"] == 6 and ev["lines"]["total"] == 3
+    n = len(calls)                                        # a second run asks nothing
+    check()
+    assert len(calls) == n
+    # three confirmed mentions more than 3 days after the Reddit peak: covered late, not a blindspot
+    aired["g1"] += [hit(f"2026-11-{d}", f"so they still want to buy Greenland, day {d}") for d in (20, 21, 22)]
+    r = check()
+    assert r["status"] == "late" and r["late"]["days_after_peak"] == 15 and r["late"]["mentions"] == 3
+    # three confirmed mentions on the compared days: he covered it
+    aired["g1"] = [hit(d, f"they want to buy Greenland ({d})") for d in days]
+    r = check()
+    assert r["status"] == "rejected" and "came up on stream" in r["reason"]
+    con.close()

@@ -106,3 +106,29 @@ function chips(container, options, current, onPick, label) {
     return b;
   }));
 }
+
+// Blindspot evidence in plain words (features.py evidence()). Comments lead where they exist (owner, Nov 28 2026):
+// the same news is posted many times, so the conversation in its threads says more than the number of posts.
+const num = x => (x || 0).toLocaleString();
+const plural = (k, one, many) => `${num(k)} ${k === 1 ? one : (many || one + 's')}`;
+const subNames = o => Object.keys(o || {}).map(s => 'r/' + s).join(', ');
+function blindVolume(e) {
+  const cp = e.comments_period || {}, pp = e.posts_period || {}, out = [];
+  if (cp.days) out.push(`${plural(cp.comments, 'comment')} across ${plural(cp.distinct, 'distinct post')} (${subNames(cp.distinct_by_sub)})`);
+  if (pp.days) out.push(`${plural(pp.distinct, 'distinct post')} (${subNames(pp.distinct_by_sub)})` +
+    (e.comments_from ? `; comments not collected before ${shortDay(e.comments_from)}` : ''));
+  return out.join(' · ');
+}
+function blindCheck(e) {
+  const L = e.lines || {}, k = (L.mentions || []).length;
+  if (!L.total) return 'No transcript line uses its keywords.';
+  const what = `Checked ${plural(L.total, 'transcript line')} that ${L.total === 1 ? 'uses' : 'use'} its keywords`;
+  return k ? `${what}; ${k === 1 ? 'one discusses' : `${k} discuss`} this story.` : `${what}; none discuss this story.`;
+}
+function blindSummary(e) {
+  return `${blindVolume(e)} on ${plural(e.days, 'day')} he streamed, ${shortDay(e.from)} – ${shortDay(e.to)}. ` +
+    `He spent ${e.hasan_minutes ? mins(e.hasan_minutes) : '0 min'} on it on those days. ${blindCheck(e)}`;
+}
+const lateLabel = e => e?.late?.days_after_peak != null ? `Covered late · ${e.late.days_after_peak} days after it peaked on Reddit` : 'Covered late';
+// rank: the biggest skipped conversation first (comments, then distinct posts)
+const blindRank = (a, b) => (b.evidence?.comments || 0) - (a.evidence?.comments || 0) || (b.evidence?.posts || 0) - (a.evidence?.posts || 0);

@@ -404,10 +404,17 @@ def create_app(cfg: dict, mode: str = "public") -> FastAPI:
                 raise HTTPException(404, "not found")
             mins = sum(d["hasan_days"].values())
             reddit = sum(d["reddit_days"].values())
-            badge = {"blindspot": "Blindspot: ", "stream_focus": "Stream focus: "}.get(d.get("badge") or "", "")
-            return preview_page(request, f"{badge}{d['title']}",
-                                f"Hasan: about {round(mins)} min on stream. Reddit: {reddit:,} posts and comments across "
-                                f"{len(d['by_sub'])} subreddits. {d['summary']}", f"/spotlight.html?story={item}")
+            badge = {"blindspot": "Blindspot: ", "late": "Covered late: ", "stream_focus": "Stream focus: "}.get(d.get("badge") or "", "")
+            ev = d.get("evidence") if d.get("badge") in ("blindspot", "late") else None
+            if ev:      # the checked numbers: comments in its threads where they exist, distinct posts, his minutes
+                vol = (f"{ev['comments']:,} comments across {ev['posts']:,} distinct posts" if ev.get("comments")
+                       else f"{ev['posts']:,} distinct posts")
+                body = (f"Reddit (r/news, r/politics, r/worldnews, r/LivestreamFail): {vol}. Hasan: "
+                        f"{round(ev['hasan_minutes'])} min on those days. {d['summary']}")
+            else:
+                body = (f"Hasan: about {round(mins)} min on stream. Reddit: {reddit:,} posts and comments across "
+                        f"{len(d['by_sub'])} subreddits. {d['summary']}")
+            return preview_page(request, f"{badge}{d['title']}", body, f"/spotlight.html?story={item}")
         if kind == "receipt":
             r = next((x for x in features.load_json(feat_dir / "receipts.json", {}).get("receipts", []) if x["id"] == item), None)
             if not r:

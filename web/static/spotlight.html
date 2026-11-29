@@ -37,8 +37,13 @@
           stream, or he said its keywords 5+ times) out of how many stories in the data, and his total time.</p>
         <div id="b-attn"></div><div id="b-attn-list" class="cards"></div></section>
       <section class="bsec"><h2>Other blindspots</h2>
-        <p class="note small">Big on Reddit on days he streamed, under 3 minutes and at most 2 passing mentions on stream.</p>
+        <p class="note small">Political and world stories that r/news, r/politics, r/worldnews and r/LivestreamFail talked about a lot
+          on days he streamed, while he spent under 3 minutes on them. Claude (AI) read every matched Reddit post and every
+          transcript line that uses the story's keywords; at most 2 brief mentions are allowed. Biggest conversation first.</p>
         <div id="b-other" class="cards"></div></section>
+      <section class="bsec"><h2>Covered late</h2>
+        <p class="note small">Big on Reddit while he was quiet, then covered more than 3 days after it peaked.</p>
+        <div id="b-late" class="cards"></div></section>
     </section>
     <section id="weeksview" hidden>
       <p class="note small">His biggest stories each week by time on stream.</p>
@@ -53,7 +58,11 @@
       posts and comments in that community over the same days. Moderator-removed posts are left out. Reddit usernames are never
       stored or shown.</p>
     <p>The Reddit data covers some weeks and not others. Days without data are hatched in the charts and never counted as zero.
-      <strong>Blindspot</strong> means Reddit discussed it a lot on days Hasan streamed, while he spent under 3 minutes on it.
+      <strong>Blindspot</strong> means r/news, r/politics, r/worldnews and r/LivestreamFail discussed a political or world story a lot
+      on days Hasan streamed, while he spent under 3 minutes on it. Repeat posts of the same news count once. From Nov 3 on, when
+      comments were collected, the measure is the comments in the story's own threads; before that, distinct posts. Claude reads
+      every matched post and every transcript line that uses the story's keywords, and only those about the story count: at most
+      2 brief mentions on those days. <strong>Covered late</strong> means he covered it more than 3 days after it peaked.
       <strong>Stream focus</strong> means an hour or more on stream on days the subreddits barely mentioned it. Groupings of
       communities are only a reading aid; every subreddit is listed by name on the story page. Times are estimates.</p>
     <p><strong>Close to home</strong> and <strong>Proximity</strong> use a fixed, public list of people and groups, matched by
@@ -62,12 +71,13 @@
   </details>
 </main>
 <script src="common.js?v=2026112702"></script>
-<script src="feat.js?v=2026112506"></script>
+<script src="feat.js?v=2026112801"></script>
 <script>
 let data = null;
 const st = { badge: '', kind: '', q: '' };
 const qs = new URLSearchParams(location.search);
-const BADGE = { blindspot: ['Blindspot', 'Big on Reddit, barely on stream'], stream_focus: ['Stream focus', 'Big on stream, quiet on Reddit'],
+const BADGE = { blindspot: ['Blindspot', 'Big on Reddit, barely on stream'],
+  late: ['Covered late', 'Big on Reddit while he was quiet; covered days after it peaked'], stream_focus: ['Stream focus', 'Big on stream, quiet on Reddit'],
   close_to_home: ['Close to home', 'Someone in his orbit: talked about on Reddit, barely on stream'],
   proximity_gap: ['Proximity', 'A politician or group he is close to: talked about on Reddit, barely on stream'] };
 const EVENT = { attacks_on_civilians: 'Attacks on civilians', war_or_invasion: 'War or invasion', crackdown_on_protest_or_dissent: 'Crackdowns on protest or dissent',
@@ -75,7 +85,8 @@ const EVENT = { attacks_on_civilians: 'Attacks on civilians', war_or_invasion: '
 const GROUP_ORDER = ['Streamer communities', 'Left', 'Liberal & center', 'Right', 'Debate & mixed', 'News', 'Pop culture'];
 
 function badgeEl(b) {
-  return b ? el('span', { class: 'fbadge ' + b, title: BADGE[b][1] }, el('span', { 'aria-hidden': 'true', text: b === 'blindspot' ? '◐ ' : '● ' }), BADGE[b][0]) : null;
+  return b ? el('span', { class: 'fbadge ' + (b === 'late' ? 'blindspot' : b), title: BADGE[b][1] },
+    el('span', { 'aria-hidden': 'true', text: b === 'blindspot' || b === 'late' ? '◐ ' : '● ' }), BADGE[b][0]) : null;
 }
 
 function storyCard(s) {
@@ -86,6 +97,7 @@ function storyCard(s) {
       el('span', { class: 'when', text: s.first === s.last ? niceDay(s.first) : `${shortDay(s.first)} – ${niceDay(s.last)}` })),
     el('h2', { text: s.title }),
     el('p', { class: 'sum', text: s.summary }),
+    s.evidence ? el('p', { class: 'sum', text: s.badge === 'late' ? `${lateLabel(s.evidence)}. ${blindSummary(s.evidence)}` : blindSummary(s.evidence) }) : null,
     el('div', { class: 'stats' },
       el('div', { class: 'stat' }, el('b', { text: s.hasan_minutes ? mins(s.hasan_minutes) : '0 min' }),
         el('span', { text: s.streams ? ` on stream · ${s.streams} stream${s.streams === 1 ? '' : 's'}` : ' on stream' })),
@@ -102,7 +114,7 @@ function evidence(s) {
   if (who.length) bits.push(el('span', { class: 'orbit' }, el('b', { text: 'Involves: ' }), who.join(', ')));
   const c = Object.entries(s.community || {}).map(([k, n]) => `r/${k} ${n.toLocaleString()}`);
   if (c.length) bits.push(el('span', { text: c.join(' · ') }));
-  if (s.badge && s.on_both) bits.push(el('span', { text: `On the ${s.on_both.days} day${s.on_both.days === 1 ? '' : 's'} with both a stream and Reddit data: ` +
+  if (s.badge && s.on_both && !s.evidence) bits.push(el('span', { text: `On the ${s.on_both.days} day${s.on_both.days === 1 ? '' : 's'} with both a stream and Reddit data: ` +
     `${s.on_both.reddit.toLocaleString()} Reddit posts and comments; Hasan ${s.on_both.hasan_minutes ? mins(s.on_both.hasan_minutes) : '0 min'}, ` +
     `said its keywords ${s.on_both.said} time${s.on_both.said === 1 ? '' : 's'}` }));
   return bits.length ? el('div', { class: 'evid' }, ...bits) : null;
@@ -115,7 +127,8 @@ function renderBlind() {
   const prox = data.stories.filter(s => s.who?.proximity?.length).sort((a, b) => gap(b) - gap(a));
   fill('#b-orbit', orbit, 'Nothing involving people in his orbit in the data yet.');
   fill('#b-prox', prox, 'Nothing involving these politicians or groups in the data yet.');
-  fill('#b-other', data.stories.filter(s => s.badge === 'blindspot'), 'None yet.');
+  fill('#b-other', data.stories.filter(s => s.badge === 'blindspot').sort(blindRank), 'None yet.');
+  fill('#b-late', data.stories.filter(s => s.badge === 'late').sort(blindRank), 'None yet.');
   const blocs = data.blocs || {}, rows = Object.keys(EVENT).filter(k => data.attention?.[k]);
   if (!rows.length) { $('#b-attn').replaceChildren(el('p', { class: 'note small', text: 'Not enough tagged world events yet.' })); return; }
   const byId = Object.fromEntries(data.stories.map(s => [s.id, s]));
@@ -146,7 +159,7 @@ function renderList() {
 }
 
 function renderFilters() {
-  chips($('#badges'), [['', 'All'], ['close_to_home', 'Close to home'], ['proximity_gap', 'Proximity'], ['blindspot', 'Blindspots'], ['stream_focus', 'Stream focus']], st.badge,
+  chips($('#badges'), [['', 'All'], ['close_to_home', 'Close to home'], ['proximity_gap', 'Proximity'], ['blindspot', 'Blindspots'], ['late', 'Covered late'], ['stream_focus', 'Stream focus']], st.badge,
     v => { st.badge = v; renderFilters(); renderList(); }, 'Show');
   const kinds = [...new Set(data.stories.map(s => s.kind))].sort((a, b) => Object.keys(KIND_LABEL).indexOf(a) - Object.keys(KIND_LABEL).indexOf(b));
   chips($('#kinds'), [['', 'All topics'], ...kinds.map(k => [k, KIND_LABEL[k] || k])], st.kind,
@@ -196,6 +209,7 @@ async function showDetail(sid) {
     el('h1', { text: d.title }), el('p', { class: 'lede', text: d.summary }),
     d.badge ? el('p', { class: 'note small', text: BADGE[d.badge][1] + ', counting only days with both a stream and Reddit data.' }) : null,
     share,
+    d.evidence ? blindSection(d, redditDays, live) : null,
     el('h2', { text: 'Airtime against Reddit' }), hasanChart, redditChart,
     groups.length ? el('section', {}, el('h2', { text: 'Which communities talked about it' }),
       el('p', { class: 'note small', text: 'Mentions per 1,000 posts and comments in each group over these days (‰), then the count.' }),
@@ -221,6 +235,41 @@ async function showDetail(sid) {
     el('p', { class: 'note small', text: `Matched on Reddit by: ${d.keywords.join(', ')}.` })].filter(x => x != null));   // replaceChildren would print null
   box.querySelector('h1').setAttribute('tabindex', '-1');
   box.querySelector('h1').focus();
+}
+
+// Why it is (or nearly is) a blindspot: the checked numbers, the mention check, his chat, what he did instead, a timeline
+function blindSection(d, redditDays, live) {
+  const e = d.evidence, rows = [];
+  const days = daysBetween(e.from, e.to);
+  if (d.badge === 'late') rows.push(el('p', {}, el('b', { text: lateLabel(e) + '.' })));
+  rows.push(el('p', { text: blindSummary(e) }));
+  const cp = e.comments_period || {}, pp = e.posts_period || {};
+  const bySub = Object.keys({ ...(cp.distinct_by_sub || {}), ...(pp.distinct_by_sub || {}), ...(cp.comments_by_sub || {}) });
+  if (bySub.length) rows.push(el('ul', { class: 'segs' }, ...bySub.map(sb => el('li', {},
+    el('b', { text: 'r/' + sb }), ' · ' + [cp.days ? `${num(cp.comments_by_sub?.[sb])} comments, ${plural(cp.distinct_by_sub?.[sb] || 0, 'distinct post')}` : null,
+      pp.days ? `${plural(pp.distinct_by_sub?.[sb] || 0, 'distinct post')}${cp.days ? ' before ' + shortDay(e.comments_from) : ''}` : null].filter(Boolean).join(' · ')))));
+  rows.push(el('p', { class: 'note small', text: `Posts about it got ${num(e.score)} upvotes in all; the top one ${num(e.top_score)}. ` +
+    `${num(e.posts_raw)} posts before duplicates were merged; ${num(e.matched)} posts matched its keywords before Claude checked which were about it.` }));
+  const ms = e.lines?.mentions || [];
+  if (ms.length) rows.push(el('ul', { class: 'segs' }, ...ms.map(m => el('li', {},
+    el('a', { href: watchAt(m.video_id, m.t), text: `▶ ${niceDay(m.date)} at ${fmtTime(m.t)}` }), ` · ${m.speaker} · “${m.text}”`))));
+  const c = e.chat || {};
+  rows.push(el('p', { text: c.n ? `His chat mentioned it ${plural(c.n, 'time')} on those days.` : 'His chat did not use its keywords on those days.' }));
+  if (c.examples?.length) rows.push(el('ul', { class: 'bubbles' }, ...c.examples.map(t => el('li', { text: t }))));
+  const ins = e.instead || {};
+  if (ins.topics?.length) rows.push(el('p', {}, `On its biggest days (${ins.days.map(shortDay).join(', ')}) he streamed ${ins.hours} h and spent `,
+    ...ins.topics.flatMap((t, i) => [i ? (i === ins.topics.length - 1 ? ' and ' : ', ') : '',
+      t.id ? el('a', { href: `spotlight.html?story=${t.id}`, text: `${mins(t.minutes)} on ${t.title}` }) : `${mins(t.minutes)} on ${t.title}`]), '.'));
+  rows.push(barChart({ title: 'r/news, r/politics, r/worldnews, r/LivestreamFail: posts about it per day', days, color: 'var(--reddit)',
+    unit: 'posts', emptyNote: 'no Reddit data for this day', value: x => redditDays.has(x) ? (e.per_day[x] || 0) : null }));
+  if (Object.keys(e.comments_per_day || {}).length) rows.push(barChart({ title: 'Comments in those threads per day', days, color: 'var(--reddit)',
+    unit: 'comments', emptyNote: 'no comment data for this day', value: x => e.comments_from && x >= e.comments_from && redditDays.has(x) ? (e.comments_per_day[x] || 0) : null }));
+  rows.push(barChart({ title: 'Hasan: minutes on it per day', days, color: 'var(--accent)', unit: 'min', emptyNote: 'no stream that day',
+    value: x => live[x] ? (d.hasan_days[x] || 0) : null }));
+  if (e.top?.length) rows.push(el('h3', { text: 'Top posts about it' }), el('ul', { class: 'rposts' }, ...e.top.map(p => el('li', {},
+    el('a', { href: p.url, rel: 'noopener', target: '_blank', text: p.title }),
+    el('span', { class: 'note small', text: ` r/${p.sub} · ${num(p.score)} points · ${num(p.comments)} comments · ${shortDay(p.date)}` })))));
+  return el('section', {}, el('h2', { text: d.badge === 'late' ? 'Covered late: the evidence' : 'Why it is a blindspot' }), ...rows);
 }
 
 function setView(v) {
