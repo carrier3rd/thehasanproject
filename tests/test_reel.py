@@ -542,3 +542,17 @@ def test_lsf_posts_match_and_boost(tmp_path):
     assert "900 comments" in note and "someone" not in note
     [pub] = reel.public_signals(by[("v1", 1210)]["signals"])
     assert set(pub) == {"kind", "t", "title", "comments", "permalink", "how"}
+
+
+def test_lowfill_builds_never_ask_the_new_judge(sub_project, monkeypatch):
+    root, cfg = sub_project
+    fake = FakeClaude()
+    monkeypatch.setattr("subprocess.run", fake)
+    assert reel.build(cfg, WEEK, yes=True, low_budget=[0]) == "written"
+    kinds = {"j" if "keep" in a[a.index("--json-schema") + 1] else "o" for a, _ in fake.calls if "--json-schema" in a}
+    assert "j" not in kinds                     # the backfill's rebuild asked no judge (and no chat check)
+    out = json.loads((root / "reels" / f"{WEEK}.json").read_text())
+    assert out["clips"] == [] and out["version"] == reel.VERSION - 1   # so the backfill task rebuilds it later
+    assert reel.build(cfg, WEEK, yes=True) == "written"
+    out = json.loads((root / "reels" / f"{WEEK}.json").read_text())
+    assert len(out["clips"]) == 1 and out["version"] == reel.VERSION

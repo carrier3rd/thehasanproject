@@ -929,6 +929,14 @@ def judge_requests(cfg, st, con, streams, cands) -> tuple[list, list, bool]:
             have.append((v, m, turns, chat, got))
         elif key in flying:
             waiting = True
+        elif st.get("_low_budget") is not None:
+            # the lower-importance backfill (reel.py lowfill) rewrites old weeks for their fact-checks only: it never
+            # asks the judge. It keeps the answer from before the rubric change (judge key 2) and marks the reel as
+            # not yet rebuilt, so the backfill task asks the new judge later, one week a day
+            st["_judge_fallback"] = True
+            old = cache_get(cfg, "judge", h("judge", 2, st["model"], v["id"], m["start"], text, chat_text))
+            if m.get("quote") and usable(old):
+                have.append((v, m, turns, chat, old))
         else:
             if m.get("quote"):
                 flagged = (f"The first pass flagged this moment: {fmt(m['start'])}-{fmt(m['end'])}, {m['category']}, "
@@ -1470,6 +1478,8 @@ def write_week(cfg, st, con, streams, week, judged, checked, screened, client, y
         if box["client"] is not None:
             collect(cfg, box["client"], wait=False)
         cneed, flagged, cwait = chat_requests(cfg, st, con, clips)
+        if st.get("_low_budget") is not None:
+            cneed = []                       # the backfill asks fact-checks only (see judge_requests)
         stop = send([("chat", cneed, estimate(st, cneed, 600))])
         if stop:
             return stop
@@ -1491,7 +1501,8 @@ def write_week(cfg, st, con, streams, week, judged, checked, screened, client, y
            "generated_at": (now or dt.datetime.now()).isoformat(timespec="seconds"), "model": st["model"],
            "streams": [{"video_id": v["id"], "title": v["title"], "date": v["upload_date"]} for v in streams],
            "fingerprint": fingerprint(con, streams), "candidates_judged": len(judged), "clips": clips, "wrong": wrong,
-           "fact_checks": facts, "fact_summary": summarise(facts), "version": VERSION,
+           "fact_checks": facts, "fact_summary": summarise(facts),
+           "version": VERSION if not st.get("_judge_fallback") else VERSION - 1,
            "diagnostics": diagnostics(st, screened, judged, checked),
            "method": "Claude read every transcript line of the week's streams, flagged moments where Hasan himself "
                      "may have said something a critic would find notable, then re-judged the strongest with 20 minutes of context and "
