@@ -25,6 +25,19 @@ def fts_execute(con: sqlite3.Connection, sql: str, q: str, params: tuple = (), c
             return []
 
 
+def fts_match(con: sqlite3.Connection, table: str, q: str, column: str = "text") -> str | None:
+    """The MATCH expression fts_execute ends up using for `q` (the query as written, or failing that the query as
+    one quoted phrase), or None when neither parses."""
+    phrase = '"' + q.replace('"', '""') + '"'
+    for expr in (f"{column} : ({q})", f"{column} : {phrase}"):
+        try:
+            con.execute(f"SELECT rowid FROM {table} WHERE {table} MATCH ? LIMIT 1", (expr,)).fetchall()
+            return expr
+        except sqlite3.OperationalError:
+            pass
+    return None
+
+
 class Embedder:
     def __init__(self, cfg: dict):
         from sentence_transformers import SentenceTransformer

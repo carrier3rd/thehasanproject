@@ -164,7 +164,7 @@ async function run() {
     $('#n-transcripts').textContent = $('#n-chat').textContent = '';
   }
   try {
-    let n = 0;
+    let n = 0, note = '';
     if (state.tab === 'transcripts') {
       if (!q) return box.replaceChildren(el('div', { class: 'note', text: 'Type something to search what was said on stream.' }));
       const r = await api('/api/search', { q, speaker: $('#speaker').value, ...common,
@@ -178,6 +178,7 @@ async function run() {
       const r = await api('/api/chat/search', { q, author, user_id, ...common,
         first_msg: $('#first_msg').checked ? 1 : 0, limit: LIMIT, offset: state.offset });
       n = r.hits.length;
+      if (r.common && $('#sort').value !== r.order) note = ` · very common in chat, so ${r.order} first instead of best match`;
       state.rows = r.hits.map(h => ({ date: fmtDate(h.upload_date), title: h.title, time: h.t === null ? 'not in video' : fmtTime(h.t),
         who: (h.author || '') + ' (chat)', text: plain(h.snippet),
         link: h.t === null ? watchUrl(h.video_id, 0) : watchUrl(h.video_id, Math.max(h.t - 5, 0)), h }));
@@ -202,7 +203,7 @@ async function run() {
     }
     if (!box.children.length) box.replaceChildren(el('div', { class: 'note', text: 'No results.' }));
     if (state.rows.length) {
-      $('#count').textContent = n >= 0 ? `Results ${state.offset + 1}–${state.offset + state.rows.length}` : `${state.rows.length} closest passages`;
+      $('#count').textContent = n >= 0 ? `Results ${state.offset + 1}–${state.offset + state.rows.length}${note}` : `${state.rows.length} closest passages`;
       $('#tools').hidden = false;
     }
     if (n >= 0) {

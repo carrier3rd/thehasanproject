@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import bisect
 from html import escape as html_escape
 import hmac
 import json
@@ -16,7 +17,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 
 from common import ROOT, Anchors, P, cfg_file
-from search import Index, fts_execute, hybrid, window_results
+from search import Index, fts_execute, fts_match, hybrid, window_results
 import chatflags
 import features
 import feedback
@@ -146,6 +147,105 @@ def create_app(cfg: dict, mode: str = "public") -> FastAPI:
 
     SORTS = {"newest": "v.upload_date DESC, v.id DESC, {t}", "oldest": "v.upload_date, v.id, {t}"}
 
+    # A chat search matching this many messages or more is "common" (kekw: a million of 26 million, 2026-11-29).
+    # Ranking or joining every match took 4 to 30 s; such searches are answered stream by stream instead (below).
+    common_at = int(cfg.get("chat_search_common_matches", 50000))
+
+    def chat_ranges(con) -> dict[str, tuple[int, int]] | None:
+        """video -> (lowest, highest) public chat id, from public.db's chat_ranges (publish.py), or None when there is
+        no such table (archive.db, an older public.db) or two streams' ranges overlap. With disjoint ranges, the chat
+        ids between a stream's two bounds are exactly that stream's messages, so the search index alone (no lookup
+        of each message) says how many of them match."""
+        try:
+            got = con.execute("SELECT video_id, lo, hi FROM chat_ranges").fetchall()
+        except sqlite3.OperationalError:
+            return None
+        spans = sorted((lo, hi) for _, lo, hi in got)
+        if any(a[1] >= b[0] for a, b in zip(spans, spans[1:])):
+            return None
+        return {vid: (lo, hi) for vid, lo, hi in got}
+
+    def chat_bounds(ranges, vids) -> tuple[int, int] | None:
+        """One id span holding every chat message of `vids` (possibly others too); (1, 0) when none has chat."""
+        spans = [ranges[v] for v in vids if v in ranges]
+        return (min(s[0] for s in spans), max(s[1] for s in spans)) if spans else (1, 0)
+
+    def fts_count(con, expr: str, lo: int, hi: int, cap: int | None = None) -> int:
+        sql = "SELECT rowid FROM chat_fts WHERE chat_fts MATCH ? AND rowid BETWEEN ? AND ?"
+        if cap:
+            sql += f" LIMIT {int(cap)}"
+        return con.execute(f"SELECT COUNT(*) FROM ({sql})", (expr, lo, hi)).fetchone()[0]
+
+    def counts_by_stream(con, plan: dict, vids) -> list[tuple[str, int]]:
+        """Matches per stream for `vids`, from the search index alone. One count per stream's id range is quickest for
+        words and phrases; a prefix (omegalul*) would be expanded again for every stream (7 s, 2026-11-29), so it is
+        read once and each match placed in its stream by id (0.6 s)."""
+        expr, ranges = plan["expr"], plan["ranges"]
+        if "*" not in expr:
+            return [(v, fts_count(con, expr, *ranges[v])) for v in vids if v in ranges]
+        spans = sorted((lo, hi, v) for v, (lo, hi) in ranges.items())
+        los, n = [s[0] for s in spans], defaultdict(int)
+        for (r,) in con.execute("SELECT rowid FROM chat_fts WHERE chat_fts MATCH ? AND rowid BETWEEN ? AND ?",
+                                (expr, *plan["bounds"])):
+            i = bisect.bisect_right(los, r) - 1
+            if i >= 0 and r <= spans[i][1]:
+                n[spans[i][2]] += 1
+        return [(v, n[v]) for v in vids if v in ranges]
+
+    def is_common(con, expr: str | None, bounds) -> bool:
+        if expr is None:
+            return False
+        lo, hi = bounds or (-(1 << 62), 1 << 62)
+        return fts_count(con, expr, lo, hi, common_at) >= common_at
+
+    def common_plan(con, q: str, author: str, vids) -> dict:
+        """How to answer a chat text search over the streams `vids`: its MATCH expression, the id ranges, one span
+        around those streams' chat, whether the text is common there, and for a common text with an author, the
+        same search narrowed to that author inside the search index."""
+        expr, ranges = fts_match(con, "chat_fts", q), chat_ranges(con)
+        bounds = chat_bounds(ranges, vids) if ranges is not None else None
+        common = is_common(con, expr, bounds)
+        name = author.strip().lstrip("@")
+        # a Twitch login is letters, digits and _; as a phrase on the author column it matches every message whose
+        # author equals it (case aside) and maybe a few more, which the exact author filter then drops
+        narrowed = f'({expr}) AND (author : "{name}")' if common and re.fullmatch(r"\w+", name) else None
+        return {"expr": expr, "ranges": ranges, "bounds": bounds, "common": common, "narrowed": narrowed}
+
+    def per_stream(con, plan: dict, vids: list[str], head: str, where: str, params, limit: int, offset: int,
+                   filtered: bool) -> list:
+        """One page of a common text's chat hits in stream order (`vids`), by time within a stream: each stream's
+        matches are read from the search index between its chat id bounds, so a page costs a stream or two, not
+        every match. Streams before the page are skipped by their match count (from the index alone when no author,
+        id or first-message filter applies)."""
+        expr, out = plan["expr"], []
+        for vid in vids:
+            if vid not in plan["ranges"]:
+                continue
+            lo, hi = plan["ranges"][vid]
+            if offset:
+                if filtered:
+                    n = con.execute("SELECT COUNT(*) FROM chat_fts JOIN chat c ON c.id = chat_fts.rowid "
+                                    "JOIN videos v ON v.id = c.video_id WHERE chat_fts MATCH ? AND chat_fts.rowid "
+                                    f"BETWEEN ? AND ? AND c.video_id = ? {where}", (expr, lo, hi, vid, *params)).fetchone()[0]
+                else:
+                    n = fts_count(con, expr, lo, hi)
+                if n <= offset:
+                    offset -= n
+                    continue
+            out += con.execute(f"{head} WHERE chat_fts MATCH ? AND chat_fts.rowid BETWEEN ? AND ? AND c.video_id = ? "
+                               f"{where} ORDER BY c.t, c.id LIMIT ? OFFSET ?",
+                               (expr, lo, hi, vid, *params, limit - len(out), offset)).fetchall()
+            offset = 0
+            if len(out) >= limit:
+                break
+        return out
+
+    def narrowed_execute(con, sql: str, plan: dict, where: str, params, extra=()):
+        try:
+            return con.execute(sql.format(where=where), (plan["narrowed"], *params, *extra)).fetchall()
+        except sqlite3.OperationalError:
+            return None
+
     @app.get("/api/search")
     def search(q: str = "", speaker: str = "", from_: str = Query("", alias="from"), to: str = "",
                include_media: int = 0, video: str = "", sort: str = "relevance",
@@ -189,11 +289,21 @@ def create_app(cfg: dict, mode: str = "public") -> FastAPI:
                     if vid in per:
                         per[vid]["stream"] = n
             where, params = chat_filters(author, user_id, from_, to, first_msg, "")
-            if q.strip():
+            plan = common_plan(con, q, author, per) if q.strip() else None
+            got = None
+            if plan and plan["narrowed"]:
+                got = narrowed_execute(con, """
+                    SELECT c.video_id, COUNT(*) FROM chat_fts JOIN chat c ON c.id = chat_fts.rowid
+                    JOIN videos v ON v.id = c.video_id WHERE chat_fts MATCH ? {where} GROUP BY c.video_id""",
+                                       plan, where, params)
+            elif plan and plan["common"] and plan["ranges"] is not None and not (user_id.strip() or first_msg):
+                # count it stream by stream in the search index alone: the same counts, without a lookup per message
+                got = counts_by_stream(con, plan, per)
+            if got is None and q.strip():
                 got = fts_execute(con, f"""
                     SELECT c.video_id, COUNT(*) FROM chat_fts JOIN chat c ON c.id = chat_fts.rowid
                     JOIN videos v ON v.id = c.video_id WHERE chat_fts MATCH ? {where} GROUP BY c.video_id""", q, tuple(params))
-            else:
+            elif got is None:
                 got = con.execute(f"SELECT c.video_id, COUNT(*) FROM chat c JOIN videos v ON v.id = c.video_id "
                                   f"WHERE 1=1 {where} GROUP BY c.video_id", params).fetchall()
             for vid, n in got:
@@ -323,14 +433,43 @@ def create_app(cfg: dict, mode: str = "public") -> FastAPI:
         # text search ranks by relevance unless a time order is asked for; author-only lists run newest first
         order = SORTS[sort].format(t="c.t") if sort in SORTS else ("bm25(chat_fts)" if q.strip() else SORTS["newest"].format(t="c.t"))
         con = db()
+        common = False
         try:
             if q.strip():
-                got = fts_execute(con, f"""
+                head = f"""
                     SELECT c.id, c.video_id, c.t, c.author, c.badges, c.first_msg, c.deleted, c.kind{extra},
                            snippet(chat_fts, 0, '[[', ']]', ' … ', 32) AS snippet, v.title, v.upload_date
-                    FROM chat_fts JOIN chat c ON c.id = chat_fts.rowid JOIN videos v ON v.id = c.video_id
-                    WHERE chat_fts MATCH ? {where} ORDER BY {order} LIMIT ? OFFSET ?""",
-                                  q, (*params, limit, offset))
+                    FROM chat_fts JOIN chat c ON c.id = chat_fts.rowid JOIN videos v ON v.id = c.video_id"""
+                dwhere, dparams = date_filters(from_, to, video)
+                vids = [r[0] for r in con.execute(f"SELECT v.id FROM videos v WHERE 1=1{video_filter}{dwhere} "
+                                                  "ORDER BY v.upload_date DESC, v.id DESC", dparams)]
+                plan = common_plan(con, q, author, vids)
+                common = plan["common"]
+                # with a date or stream filter, only the search index entries around those streams' chat are read
+                # (the same rows come out: no message outside that span belongs to those streams)
+                span, sparams = ("", ())
+                if dwhere and plan["bounds"] is not None:
+                    span, sparams = " AND chat_fts.rowid BETWEEN ? AND ?", plan["bounds"]
+                got = None
+                if not common:
+                    got = fts_execute(con, f"{head} WHERE chat_fts MATCH ?{span} {where} ORDER BY {order} LIMIT ? OFFSET ?",
+                                      q, (*sparams, *params, limit, offset))
+                else:
+                    # common text (kekw): newest first unless oldest is asked for, never ranked, because ranking
+                    # means scoring every one of up to a million matches
+                    tsort = sort if sort in SORTS else "newest"
+                    if plan["narrowed"]:
+                        got = narrowed_execute(con, f"{head} WHERE chat_fts MATCH ?{span} {{where}} ORDER BY "
+                                               f"{SORTS[tsort].format(t='c.t, c.id')} LIMIT ? OFFSET ?",
+                                               plan, where, (*sparams, *params), (limit, offset))
+                    elif plan["ranges"] is not None:
+                        ordered = vids if tsort == "newest" else vids[::-1]
+                        got = per_stream(con, plan, ordered, head, where, params, limit, offset,
+                                         filtered=bool(author.strip() or user_id.strip() or first_msg))
+                    if got is None:
+                        got = fts_execute(con, f"{head} WHERE chat_fts MATCH ?{span} {where} ORDER BY "
+                                          f"{SORTS[tsort].format(t='c.t, c.id')} LIMIT ? OFFSET ?",
+                                          q, (*sparams, *params, limit, offset))
             else:
                 got = con.execute(f"""
                     SELECT c.id, c.video_id, c.t, c.author, c.badges, c.first_msg, c.deleted, c.kind{extra},
@@ -344,7 +483,9 @@ def create_app(cfg: dict, mode: str = "public") -> FastAPI:
                 for r in out:
                     a = cache.get(r["video_id"]) or cache.setdefault(r["video_id"], Anchors.load(con, r["video_id"]))
                     r["chat_t"], r["t"] = r["t"], a.to_transcript(r["t"])
-            return {"hits": out}
+            # order: how the hits are sorted; common: the text matched too many messages to rank them by relevance
+            return {"hits": out, "common": common,
+                    "order": sort if sort in SORTS else ("relevance" if q.strip() and not common else "newest")}
         finally:
             con.close()
 
