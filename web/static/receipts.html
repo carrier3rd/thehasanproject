@@ -32,7 +32,8 @@
       <li>Claude looks across weeks for pairs of his positions that conflict on the same question. Jokes, bits, reading
         something out, conditional statements and changes that follow new facts don't count.</li>
       <li>A second, stricter check reads the transcript around both quotes and rejects anything that falls apart in context.</li>
-      <li>A person reads each one that passes and approves it or throws it out. Only approved pairs appear.</li>
+      <li>Only pairs that pass both checks appear. Nobody approves each one by hand, so if one is wrong, tell us and it
+        is taken down.</li>
     </ol>
     <p>Transcripts are machine-made and can mishear words. The linked video is the authoritative record. Think something is
       unfair? Use the contact on the <a href="about.html">About</a> page.</p>
@@ -97,7 +98,7 @@ function render() {
   const items = all.filter(r => !topic || r.story === topic);
   $('#list').replaceChildren(...(items.length ? items.map(card) : [el('div', { class: 'empty' },
     el('p', { text: 'The first pairs are still being checked.' }),
-    el('p', { class: 'note small', text: 'Each one is found by AI, checked again against the full transcript, then approved by a person before it shows up here.' }))]));
+    el('p', { class: 'note small', text: 'Each one is found by AI and checked again against the full transcript before it shows up here.' }))]));
 }
 
 function setView(v) {

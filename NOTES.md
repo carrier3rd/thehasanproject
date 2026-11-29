@@ -185,7 +185,8 @@ Run `python -m pytest` from the repo root (27 tests, no GPU or network needed).
   from the build container (Cloudflare unreachable there); syntax-checked only.
 
 - **Featured pages (not in the spec, 2026-11-25): `features.py`.** Spotlight (stream topics against the owner's Reddit
-  pulls), Receipts (owner approves each one before it is public), Chat vs Hasan and a quiz. Working state is in
+  pulls), Receipts (since 2026-11-29 published once the second check confirms them, no owner approval; `features.py
+  receipts reject ID` pulls one down), Chat vs Hasan and a quiz. Working state is in
   `archive/features/` (private); the public site reads only `features/` (`paths.features`), which holds no usernames.
   `reel.run_cli` now looks up effort as `<kind>_effort`, so other scripts can add their own request kinds.
 

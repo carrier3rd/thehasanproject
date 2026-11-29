@@ -151,17 +151,26 @@ def test_run_builds_every_feature(feat):
     detail = json.loads((features.out_dir(cfg) / "stories" / f"{sid}.json").read_text())
     assert [p["title"] for p in detail["reddit_top"]] == ["Hasan flips on rent control, chat goes wild about it"]
     assert all(NAZI not in q["quote"] for q in detail["quotes"])                              # hate words: never quoted
-    # receipts wait for the owner: nothing public until approved
+    # receipts confirmed by the second check are published without the owner (decision of 2026-11-29)
     q = features.load_json(features.queue_path(cfg), {})
     [r] = q.values()
-    assert r["status"] == "pending" and r["a"]["quote"] == EARLY and r["b"]["quote"] == LATE
-    assert published(cfg, "receipts")["receipts"] == []
-    features.decide(cfg, r["id"], "approved")
+    assert r["status"] == "approved" and r["decided_by"] == "check"
+    assert r["a"]["quote"] == EARLY and r["b"]["quote"] == LATE
     assert [x["title"] for x in published(cfg, "receipts")["receipts"]] == ["On whether rent control works"]
+    # the owner can still pull one down; it stays down on later publishes and runs
     features.decide(cfg, r["id"], "rejected")
     assert published(cfg, "receipts")["receipts"] == []
+    features.publish_receipts(cfg)
+    assert published(cfg, "receipts")["receipts"] == []
+    features.decide(cfg, r["id"], "pending")              # reset: back to the check's verdict (confirmed: published)
+    assert len(published(cfg, "receipts")["receipts"]) == 1
     with pytest.raises(ValueError):
         features.decide(cfg, r["id"], "maybe")
+    # the check's rejections, and pairs left 'pending' before the change, follow the check's verdict
+    assert not features.is_published({"status": "rejected_by_check", "confirmed": False})
+    assert features.is_published({"status": "pending", "confirmed": True})
+    assert not features.is_published({"status": "pending", "confirmed": False})
+    assert not features.is_published({"status": "rejected", "confirmed": True})
     # chat vs hasan: examples are real sampled lines; made-up or hateful ones and unmatched quotes are dropped
     [m] = published(cfg, "chatvs")["moments"]
     assert m["kind"] == "pushback" and m["examples"] and "made up message" not in m["examples"] and m["quote"] == ""

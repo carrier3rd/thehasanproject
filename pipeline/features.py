@@ -6,8 +6,10 @@
   stories   pass B: groups those topic labels, and the week's top Reddit posts, into stories with search keywords
   reddit    free, local: counts Reddit posts and comments that match each story, per subreddit and day
   receipts  pass C: per story, Claude looks for pairs of his positions that conflict; pass D (high effort, with the
-            transcript around both quotes) confirms or rejects each pair. Confirmed pairs wait for the owner: only
-            pairs approved with `receipts approve ID` (or on the admin site) are published.
+            transcript around both quotes) confirms or rejects each pair. Confirmed pairs are published on the
+            next publish (owner's decision, 2026-11-29: no manual approval); rejected ones never are.
+            `receipts reject ID` pulls one down (gone on the next publish), `receipts reset ID` hands it back
+            to the check's verdict, `receipts approve ID` publishes one the check rejected.
   chatvs    free candidate minutes (pushback words in chat, mass deletions), then Claude reads the transcript and chat
   publish   writes features/*.json for the public site
   run       all of it in order, each Claude step capped per run (the nightly timer, features.timer)
@@ -15,7 +17,7 @@
 Every Claude answer goes through `claude -p` on the owner's subscription (reel.run_cli) and is cached under
 archive/reel/<kind>/, so a usage limit only pauses the work; the next run carries on. Working state (story list,
 review queue, Reddit counts) lives in archive/features/, which the public site never reads. Only features/ (the
-`features` path) is public, and it holds no Reddit usernames, no chat usernames and no unapproved receipts.
+`features` path) is public, and it holds no Reddit usernames, no chat usernames and no receipts the check or the owner rejected.
 """
 from __future__ import annotations
 
@@ -714,7 +716,7 @@ RECEIPT_SCHEMA = {
 
 RVERIFY_RUBRIC = """You double-check a possible "receipt" for a neutral public archive of HasanAbi's (Hasan Piker's)
 streams: two moments, on different days, where his stated positions may conflict. You get the transcript around
-each quote. A person will approve or reject it after you, but your check comes first: when in doubt, reject.
+each quote. Nobody reviews it after you: what you confirm is published as is, so when in doubt, reject.
 
 Confirm only if, read in context, both are his own sincere view (not reading something out, quoting, steelmanning, a
 joke or a bit), both answer the same question, and they genuinely conflict. Reject if either side is really him
@@ -823,20 +825,24 @@ def run_receipts(cfg, st: dict, con, entries: list[dict]) -> str | None:
                       "title": got.get("title", "")[:100], "then_said": got.get("then_said", ""),
                       "now_said": got.get("now_said", ""), "context": got.get("context", ""),
                       "confidence": got.get("confidence", "low"),
-                      "status": "pending" if got.get("confirmed") else "rejected_by_check",
+                      # confirmed by pass D: published without waiting for the owner (decision of 2026-11-29)
+                      "status": "approved" if got.get("confirmed") else "rejected_by_check",
+                      "decided_by": "check",
                       "found": dt.date.today().isoformat()}
     save_json(queue_path(cfg), queue)
     return why or why2
 
 
 def decide(cfg, rid: str, decision: str, note: str = "") -> dict:
-    """The owner's call on a receipt: approved ones are published, rejected ones never are."""
+    """The owner's override on a receipt: approved ones are published, rejected ones are taken down on this publish
+    (and never come back on their own), pending hands it back to the check's verdict (published if it confirmed it)."""
     if decision not in ("approved", "rejected", "pending"):
         raise ValueError("decision must be approved, rejected or pending")
     queue = load_json(queue_path(cfg), {})
     if rid not in queue:
         raise KeyError(rid)
-    queue[rid].update(status=decision, note=note[:500], decided=dt.datetime.now().isoformat(timespec="seconds"))
+    queue[rid].update(status=decision, note=note[:500], decided=dt.datetime.now().isoformat(timespec="seconds"),
+                      decided_by="owner")
     save_json(queue_path(cfg), queue)
     publish_receipts(cfg, queue)
     return queue[rid]
@@ -1500,10 +1506,16 @@ def check_blindspots(cfg, st: dict, con, stories: dict, cands: dict[str, dict], 
 
 
 # ---------------------------------------------------------------- publish
+def is_published(r: dict) -> bool:
+    """Approved (by the second check, or by the owner), or still 'pending' from before 2026-11-29 / after a reset
+    and confirmed by the check. Rejected by the owner or by the check: never."""
+    return r.get("status") == "approved" or (r.get("status") == "pending" and bool(r.get("confirmed")))
+
+
 def publish_receipts(cfg, queue: dict | None = None) -> int:
     queue = queue if queue is not None else load_json(queue_path(cfg), {})
     items = [{k: r[k] for k in ("id", "story", "story_title", "kind", "question", "a", "b", "title", "then_said",
-                                "now_said", "context")} for r in queue.values() if r.get("status") == "approved"]
+                                "now_said", "context")} for r in queue.values() if is_published(r)]
     items.sort(key=lambda r: r["b"]["date"], reverse=True)
     save_json(out_dir(cfg) / "receipts.json", {"generated": dt.datetime.now().isoformat(timespec="seconds"), "receipts": items})
     return len(items)
@@ -1881,11 +1893,13 @@ def status(cfg) -> None:
 
 
 def review(cfg) -> None:
+    """What is published now (pull one down with `receipts reject ID`)."""
     q = load_json(queue_path(cfg), {})
     for r in sorted(q.values(), key=lambda r: r["found"]):
-        if r["status"] != "pending":
+        if not is_published(r):
             continue
-        print(f"\n[{r['id']}] {r['title']}  ({r['kind']}, check confidence {r['confidence']})")
+        print(f"\n[{r['id']}] {r['title']}  ({r['kind']}, check confidence {r['confidence']}, "
+              f"approved by {r.get('decided_by', 'check')})")
         print(f"  {r['a']['date']}: \"{r['a']['quote']}\"\n  {r['b']['date']}: \"{r['b']['quote']}\"")
         print(f"  then: {r['then_said']}\n  now:  {r['now_said']}\n  context: {r['context']}")
 
