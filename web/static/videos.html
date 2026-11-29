@@ -18,7 +18,9 @@ async function load() {
     const r = await api('/api/videos', { from: $('#from').value, to: $('#to').value, page });
     $('#rows').replaceChildren(...r.videos.map(v => el('tr', {},
       el('td', { class: 'num', text: fmtDate(v.upload_date) }),
-      el('td', {}, el('a', { href: watchUrl(v.id, 0), text: v.title || v.id })),
+      el('td', {}, el('a', { href: watchUrl(v.id, 0), text: v.title || v.id }),
+        v.embed_type === 'youtube' ? el('span', { class: 'tag', text: 'YouTube re-upload',
+          title: 'An unofficial YouTube re-upload of the stream (the Twitch VOD is gone); dated by the stream' }) : null),
       el('td', { class: 'num', text: fmtTime(v.duration || 0) }))));
     $('#total').textContent = `${r.total} VOD${r.total === 1 ? '' : 's'}`;
     $('#pageno').textContent = `Page ${r.page} of ${r.pages}`;

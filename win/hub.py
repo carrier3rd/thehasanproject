@@ -127,6 +127,8 @@ def downloads() -> None:
     download.py refuses, and logs it, when more than 5 VODs are pending (the owner's rule): run it by hand with --yes."""
     for script in ("pipeline/inventory.py", "pipeline/download.py", "pipeline/muted.py", "pipeline/chat_replay.py"):
         step(script)
+    if (ROOT / "data" / "incoming").is_dir():     # older YouTube re-uploads the PC sent (normally taken in at once)
+        step("pipeline/older_intake.py")
 
 
 # ---------------------------------------------------------------- priority levels (owner, 2026-11-26)

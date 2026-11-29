@@ -342,6 +342,20 @@ def downloader(ids: list[str]) -> None:
     log("older-transcribe.log", "downloader finished" + (f"; {len(failed)} could not be downloaded" if failed else ""))
 
 
+def handoff(y: str | None = None) -> None:
+    """Finished older transcripts -> the hub (older_handoff.py: sha256-checked, never overwrites, skips placeholders
+    and streams the hub has from Twitch). CPU and network only; a failure is logged and retried on the next call."""
+    try:
+        import older_handoff
+        if y:
+            r = older_handoff.send(y)
+        else:
+            r = older_handoff.run_all(stop=stop)
+        log("older-transcribe.log", f"hub handoff {y or 'catch-up'}: {r}")
+    except Exception as e:  # noqa: BLE001
+        log("older-transcribe.log", f"hub handoff {y or 'catch-up'} failed: {e!r}")
+
+
 def older() -> None:
     say = lambda m: log("older-transcribe.log", m, "older-status.txt")
     if not (OLDER / "sync.jsonl").exists():
@@ -352,6 +366,7 @@ def older() -> None:
     ids = older_queue()
     n = len(ids)
     say(f"queue: {n} videos")
+    handoff()                               # anything finished earlier that has not reached the hub yet
     dl = threading.Thread(target=downloader, args=(ids,), daemon=True)
     dl.start()
     done = lambda y: (OLDER / "transcripts" / f"yt_{y}.json").exists()
@@ -394,6 +409,7 @@ def older() -> None:
                     shutil.move(src, OLDER / "transcripts" / src.name)
             audio.unlink(missing_ok=True)
             say(f"[{k}/{n}] {vid} done")
+            handoff(y)
         else:
             shutil.move(audio, waiting)
             if not stop.is_set():

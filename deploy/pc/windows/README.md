@@ -11,6 +11,13 @@ night_runner.sh, run_now.sh):
 - **older queue:** the newest 181 no-caption YouTube re-uploads in `older/sync.jsonl` (the owner's approved number):
   audio only, transcripts stay in `older/transcripts/`. After 3 failed downloads in a row (YouTube's bot check) it
   waits 3 h, slows down, and retries the failures once at the end.
+- **older handoff (2026-11-29):** each finished older transcript goes to the hub on its own (`older_handoff.py`, called
+  after every older transcript and when the queue starts): info/meta (YouTube embed, the stream's date, source label
+  "YouTube re-upload"), the transcript and, only for a clean caption sync (`sync.jsonl` status ok, no
+  trim_suspect_hours), chat from the cached public day logs. The hub's `pipeline/older_intake.py` checks sha256,
+  refuses streams it has from Twitch, never overwrites. Placeholders ("NO STREAM TODAY") are skipped. State:
+  `older/handoff.json`, log `logs/older-handoff.log`; `older_handoff.py status` / `run [--dry-run]` by hand. Needs
+  `older_export.py` + `older_sync.py` (deploy/pc/) next to it or in `older/`.
 - **thermostat:** suspends transcription at 85 °C, resumes at 78 °C (`HOT`/`COOL` env vars).
 - **status:** one line every ~2 min in `logs/live-status.log`; `runner.py status` prints one now.
 

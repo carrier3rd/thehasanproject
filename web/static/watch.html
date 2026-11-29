@@ -20,6 +20,7 @@
       <button id="copy">Copy link</button>
       <a id="source" target="_blank" rel="noopener noreferrer">Original</a>
     </div>
+    <div id="srcnote" class="note" style="padding:0 0 6px" hidden></div>
     <div id="transcript" tabindex="0" aria-label="Transcript"></div>
   </div>
   <div class="col">
@@ -249,6 +250,12 @@ function tick() {
     minutes = (await api(`/api/videos/${encodeURIComponent(VID)}/chat_stats`)).minutes;
     maxMsgs = Math.max(1, ...minutes.map(m => m.msgs));
   } catch (e) { /* no chat stats */ }
+  if (video.embed_type === 'youtube') {   // older streams: a re-upload, and chat (if any) lined up from public logs
+    $('#srcnote').textContent = 'Source: YouTube re-upload of this stream. ' + (minutes.length
+      ? 'Chat: aligned from public logs (approximate, can be a few seconds off).'
+      : 'No chat for this stream (its start time could not be lined up with the public chat logs).');
+    $('#srcnote').hidden = false;
+  }
   for (const b of document.querySelectorAll('#panes button')) b.addEventListener('click', () => setPane(b.dataset.pane));
   try { if (localStorage.getItem('watch.pane') === 'chat') setPane('chat'); } catch (e) { /* default pane */ }
   $('#hidemedia').addEventListener('change', e => $('#transcript').classList.toggle('hide-media', e.target.checked));
