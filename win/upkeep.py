@@ -117,7 +117,7 @@ def disk(st: dict, now: float, usage=shutil.disk_usage, paths=None) -> list[dict
             warn = f"{drv} is low on space: {text}. Free some space (AUTONOMY.md: 'Disk nearly full')."
         elif days is not None and days < DISK_DAYS:
             warn = f"{drv} will be full in about {days:,.0f} days at the current growth: {text}."
-        out.append(check(f"disk-{drv.rstrip(':').lower()}", f"Disk {drv}", text, warn))
+        out.append(check(f"disk-{drv.rstrip(':').lower()}", f"Disk {drv.rstrip(':')}", text, warn))
     return out
 
 
@@ -232,9 +232,12 @@ def trim_logs(now: float, hub: Path = HUB, globs=None, dated=None, keep_days=DAT
     return done
 
 
-def run_all(st: dict, now: float, status_dir: Path) -> list[dict]:
+def run_all(st: dict, now: float, status_dir: Path, backups: bool = True, claude_jobs: bool = True) -> list[dict]:
+    """backups / claude_jobs: whether this machine runs the backup (the hourly hub job) and any Claude job; the GPU
+    PC runs neither, so it shows neither (its old backup status file would only raise a false warning)."""
     out = []
-    for name, fn in (("disk", lambda: disk(st, now)), ("backup", lambda: backup(now)), ("claude", lambda: claude(now)),
+    for name, fn in (("disk", lambda: disk(st, now)), ("backup", lambda: backup(now) if backups else []),
+                     ("claude", lambda: claude(now) if claude_jobs else []),
                      ("tailscale", lambda: tailscale(st, now)), ("yt-dlp", lambda: ytdlp(status_dir))):
         try:
             out += fn()

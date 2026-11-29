@@ -50,7 +50,7 @@ class World:
 @pytest.fixture
 def w(tmp_path, monkeypatch):
     monkeypatch.setattr(runguard, "daemons_status", lambda tasks=None: [])
-    monkeypatch.setattr(runguard.upkeep, "run_all", lambda st, now, d: [])   # tested on their own below
+    monkeypatch.setattr(runguard.upkeep, "run_all", lambda st, now, d, **k: [])   # tested on their own below
     return World(tmp_path)
 
 
@@ -433,17 +433,17 @@ def test_claude_job_is_not_restarted_while_claude_is_unavailable(w):
 
 def test_now_shows_claude_and_upkeep_warnings_open_and_close(w):
     checks = [upkeep.check("claude", "Claude (claude -p)", "UNAVAILABLE since 2026-11-28 09:00: logged out", "Claude down"),
-              upkeep.check("disk-c", "Disk C:", "20 GB free of 476 GB (4%)", "C: is low on space")]
+              upkeep.check("disk-c", "Disk C", "20 GB free of 476 GB (4%)", "C: is low on space")]
     g = w.guard(T0)
     g.upkeep(checks)
     g.save()
     now = (w.d / "NOW.md").read_text(encoding="utf-8")
-    assert "## Claude: UNAVAILABLE since" in now and "Disk C:: 20 GB free" in now and "(warning)" in now
+    assert "## Claude: UNAVAILABLE since" in now and "Disk C: 20 GB free" in now and "(warning)" in now
     assert "C: is low on space" in now and "Claude down" in now       # open warnings listed
     log = (w.d / "HALF-RUNS.md").read_text(encoding="utf-8")
-    assert "upkeep warning: Disk C:" in log and "still open" in log
+    assert "upkeep warning: Disk C" in log and "still open" in log
     g = w.guard(T0 + 900)
-    g.upkeep([upkeep.check("disk-c", "Disk C:", "200 GB free of 476 GB (42%)")])
+    g.upkeep([upkeep.check("disk-c", "Disk C", "200 GB free of 476 GB (42%)")])
     g.save()
     assert [e["outcome"] for e in g.entries if e["job"] == "upkeep:disk-c"][0].startswith("fine again")
     assert len([e for e in g.entries if e["job"] == "upkeep:disk-c"]) == 1
@@ -505,3 +505,12 @@ def test_trim_logs(tmp_path):
     done = upkeep.trim_logs(T0, hub=tmp_path, globs=["{hub}/logs/*.log"])
     assert (tmp_path / "logs" / "a.log.1").exists() and not big.exists() and small.exists() and not old.exists()
     assert any("moved a.log" in d for d in done) and any("deleted hub-2026-01-01.log" in d for d in done)
+
+
+def test_machine_without_backup_or_claude_jobs_skips_those_checks(w, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(runguard.upkeep, "run_all", lambda st, now, d, **k: seen.update(k) or [])
+    w.watch(T0, [task("VOD hub publish", state="Disabled"), task("VOD night transcription")])
+    assert seen == {"backups": False, "claude_jobs": False}           # the GPU PC
+    w.watch(T0 + 900, [task("VOD hub publish"), task("VOD reel")])
+    assert seen == {"backups": True, "claude_jobs": True}             # the server

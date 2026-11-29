@@ -774,7 +774,10 @@ class Guard:
     def upkeep(self, checks: list[dict] | None = None):
         """Run the upkeep checks; a problem opens a warning entry (one per check), closed when it is gone."""
         try:
-            self.checks = checks if checks is not None else upkeep.run_all(self.st, self.now, self.d)
+            on = {n for n, t in self.tasks.items() if t.get("state") != "Disabled"}
+            claude_jobs = any(set(j["tasks"]) & on for j in JOBS.values() if j.get("claude"))
+            self.checks = checks if checks is not None else upkeep.run_all(
+                self.st, self.now, self.d, backups="VOD hub publish" in on, claude_jobs=claude_jobs)
         except Exception as e:  # noqa: BLE001
             self.checks = [upkeep.check("upkeep", "Upkeep checks", f"failed: {e}")]
         for c in self.checks:
