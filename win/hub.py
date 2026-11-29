@@ -220,7 +220,15 @@ def reel() -> int:
     import datetime as dt
     today = dt.date.today()
     week = (today - dt.timedelta(days=(today.weekday() + 1) % 7)).isoformat()   # the Sunday that starts this week
-    ok = step("pipeline/reel.py", "build", "--week", week, "--yes", "--latest-first")
+    # Sunday to Tuesday, last week's final streams may still be arriving (a Saturday stream is often transcribed on
+    # Sunday): build last week too, first, so its newest stream is fact-checked within the hour instead of waiting for
+    # the daily backfill. Results are cached, so a finished week costs nothing here.
+    weeks = [week]
+    if today.weekday() in (6, 0, 1):
+        weeks.insert(0, (dt.date.fromisoformat(week) - dt.timedelta(days=7)).isoformat())
+    ok = True
+    for w in weeks:
+        ok = step("pipeline/reel.py", "build", "--week", w, "--yes", "--latest-first") and ok
     step("pipeline/report_tags.py", "run")   # the topic reports (Fact-checks page) take in the new fact-checks
     # then, with what is left of the hour, the backfill of older streams' lower-importance claims (level 4 work: it
     # stops by itself when the week in progress has new work, after 35 minutes, or on a usage limit)
