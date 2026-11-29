@@ -178,6 +178,25 @@ Run `python -m pytest` from the repo root (27 tests, no GPU or network needed).
   emotes) from 5+ accounts within 60 s. Heuristics, shown as counts on the card under "Chat in numbers"; a burst is a
   signal of coordinated posting, not proof. Existing reels rebuild with them from cache (no Claude cost).
 
+- **Drama focus and "Wrong on camera"** (2026-11-29, reel VERSION 10, owner: "the clips need to be more drama focused
+  and keen to something a critic of hasan would find interesting ... combine the clips with the fact checks"):
+  - The rubric aims at what a critic would find notable: new categories contradiction_or_hypocrisy (not channel
+    conduct vs views, not his analysis of others' decisions), campism, mocking_victims, inflammatory, creator_drama.
+    The screen cache key does not include the prompt, so windows already screened keep their answers (and their
+    claims, so no fact-check is asked again); windows screened from now on get the new wording. Judge answers are
+    asked again (`JUDGE_KEY` 3).
+  - Outside signals: r/LivestreamFail posts in the week (`features.reddit_dir`, panel and broad pulls) with his
+    name or channel in the title or link, matched to a moment by a timestamped Twitch/YouTube link or by distinctive
+    title words in his own lines (a capitalised word or 3+ rare words, one place only), and chat pushback spikes
+    (features.py's Chat vs Hasan minute counts). They raise a moment's rank (+2 for a post, +1 past 500 comments,
+    +1 for a spike); up to 8 posts and 6 spikes a week that no screened moment covers are judged on their own. Clips
+    carry `signals` (post title, comment count and link; never usernames) and `rank`; the page shows them under
+    "Reaction at the time".
+  - `wrong`: every false or misleading fact-check of importance 3+ as a clip, from 8 s before his words to the end of
+    the transcript line holding them (12-90 s), with `vod_gone` for Twitch VODs past ~60 days. Built from the
+    fact-checks without Claude. Shown first on reel.html (`?wrong=N`; `?clip=N` still means the Nth ordinary clip)
+    and in the home feed's On the record (also counted under Fact-checks); a withdrawn fact-check drops its clip.
+
 - **Own domain** (`deploy/laptop/domain.sh`, 2026-11-23): Tailscale Funnel only serves `*.ts.net`, so a custom
   domain goes through a Cloudflare Tunnel: cloudflared on the laptop, tunnel `vod-archive`, `DOMAIN` and `www.DOMAIN`
   routed to 127.0.0.1:8000 (never the admin app), run as the `cloudflared` system service. Funnel keeps working.

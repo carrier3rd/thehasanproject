@@ -403,3 +403,142 @@ def test_latest_first_does_the_newest_day_first_and_writes_the_same_week(sub_pro
     monkeypatch.setattr("subprocess.run", fake)
     assert reel.build(cfg, WEEK, yes=True, latest_first=True) == "written"
     assert fake.calls == []
+
+
+# ---------------------------------------------------------------- VERSION 10: wrong on camera, outside signals
+def _fact(**kw):
+    f = {"id": "f-v1-100", "video_id": "v1", "date": "20261125", "t": 100.0, "quote": "zero israelis died",
+         "claim": "Zero Israelis died", "verdict": "false", "correction": "Dozens died.", "explanation": "Checked.",
+         "sources": [{"url": "https://example.org/a", "title": "A"}], "topic": "war_and_foreign_policy",
+         "importance": 4, "confidence": "high"}
+    return {**f, **kw}
+
+
+def _video(**kw):
+    return {"id": "v1", "title": "Stream", "upload_date": "20261125", "embed_type": "twitch", "embed_id": "v1",
+            "source_url": "https://www.twitch.tv/videos/1", **kw}
+
+
+def test_wrong_card_window_from_turns_cap_and_deleted_vod():
+    st = reel.settings({})
+    now = dt.datetime(2026, 11, 29, 12)
+    turns = [{"start": 80.0, "end": 99.0, "speaker": "Hasan", "text": "so here is the thing"},
+             {"start": 100.0, "end": 112.0, "speaker": "Hasan", "text": "In the war zero Israelis died, none."},
+             {"start": 112.5, "end": 130.0, "speaker": "Media", "text": "a clip plays"}]
+    c = reel.wrong_card(st, _video(), _fact(), turns, now)
+    assert c["kind"] == "wrong" and c["fact_id"] == "f-v1-100" and c["id"] == "w-v1-100"
+    assert c["start"] == 92.0                                  # 8 s of lead-in before his words
+    assert c["end"] == 113.5                                   # through the end of the line that holds them
+    assert c["verdict"] == "false" and c["correction"] == "Dozens died." and c["sources"][0]["title"] == "A"
+    assert [l["t"] for l in c["lines"]] == [100.0, 112.5]     # the transcript shown beside it
+    assert c["vod_gone"] is False
+    # a diarized turn that runs on for minutes: capped at 90 s
+    long = [{"start": 100.0, "end": 400.0, "speaker": "Hasan", "text": "zero Israelis died and then a long rant"}]
+    c = reel.wrong_card(st, _video(), _fact(), long, now)
+    assert c["start"] == 92.0 and c["end"] - c["start"] == 90
+    # a short line still gets a watchable clip; a claim at the very start doesn't go below 0
+    short = [{"start": 3.0, "end": 4.0, "speaker": "Hasan", "text": "zero Israelis died"}]
+    c = reel.wrong_card(st, _video(), _fact(t=3.0), short, now)
+    assert c["start"] == 0 and c["end"] == 12
+    # no line holds the quote: the line at the timestamp is used
+    c = reel.wrong_card(st, _video(), _fact(quote="words not in any line"), turns, now)
+    assert c["end"] == 113.5
+    # Twitch deletes VODs ~60 days on: the card plays on the clock; YouTube and recent Twitch VODs embed
+    assert reel.wrong_card(st, _video(upload_date="20260901"), _fact(), turns, now)["vod_gone"] is True
+    assert reel.wrong_card(st, _video(upload_date="20260901", embed_type="youtube"), _fact(), turns, now)["vod_gone"] is False
+
+
+def test_wrong_cards_pick_false_and_misleading_of_importance_3_up(monkeypatch):
+    st = reel.settings({})
+    turns = [{"start": t, "end": t + 5, "speaker": "Hasan", "text": "zero israelis died"} for t in (100.0, 500.0, 900.0)]
+    monkeypatch.setattr(reel, "turns_of", lambda con, vid: turns)
+    facts = [_fact(id="f-v1-900", t=900.0, verdict="misleading"), _fact(), _fact(id="f-v1-105", t=105.0),
+             _fact(id="f-v1-500", t=500.0, importance=2), _fact(id="f-v1-600", t=600.0, verdict="accurate"),
+             _fact(id="f-v9-1", video_id="v9")]
+    cards = reel.wrong_cards(st, None, [_video()], facts, dt.datetime(2026, 11, 29))
+    # the same words checked twice share one card; low importance, accurate and other weeks' streams are left out
+    assert [c["fact_id"] for c in cards] == ["f-v1-100", "f-v1-900"]
+
+
+def test_build_writes_wrong_on_camera_cards(sub_project, monkeypatch):
+    root, cfg = sub_project
+    monkeypatch.setattr("subprocess.run", FakeClaude())
+    assert reel.build(cfg, WEEK, yes=True) == "written"
+    out = json.loads((root / "reels" / f"{WEEK}.json").read_text())
+    [w] = out["wrong"]                         # the misleading check of importance 4, as a clip
+    [f] = out["fact_checks"]
+    assert w["fact_id"] == f["id"] and w["verdict"] == "misleading" and w["start"] == 0 and w["end"] > w["t"]
+    assert any("rent control" in l["text"] for l in w["lines"]) and out["version"] == reel.VERSION
+
+
+def test_lsf_posts_match_and_boost(tmp_path):
+    import zipfile
+    st = reel.settings({})
+    d = tmp_path / "reddit" / "nov24" / "2026-11-24_to_2026-11-30"
+    d.mkdir(parents=True)
+    at = lambda *a: dt.datetime(*a, tzinfo=dt.timezone.utc).timestamp()
+    posts = [
+        {"id": "a", "title": "Hasan says Kaya was never wearing a collar u/someone", "url": "https://v.redd.it/x",
+         "created_utc": at(2026, 11, 26, 3), "num_comments": 900, "author": "someone",
+         "permalink": "/r/LivestreamFail/comments/a/x/"},
+        {"id": "b", "title": "Mehdi Hasan on the news", "url": "https://v.redd.it/y", "created_utc": at(2026, 11, 26, 3),
+         "num_comments": 5, "author": "x"},
+        {"id": "c", "title": "Clip", "url": "https://www.twitch.tv/videos/2?t=1h2m3s", "num_comments": 10,
+         "created_utc": at(2026, 11, 26, 3), "author": "y"},
+        {"id": "d", "title": "xQc reacts to Hasan", "url": "https://v.redd.it/z", "num_comments": 50,
+         "created_utc": at(2026, 12, 20), "author": "z"}]
+    with zipfile.ZipFile(d / "r_LivestreamFail_posts_2026-11-24_to_2026-11-30.zip", "w") as z:
+        z.writestr("posts.jsonl", "\n".join(json.dumps(p) for p in posts) + "\nnot json\n")
+    cfg = {"features": {"reddit_dir": str(tmp_path / "reddit")}}
+    got = reel.lsf_posts(cfg, "2026-11-22")
+    # posts about him in the week (not Mehdi Hasan, not a later post); no usernames kept, even inside a title
+    assert [p["id"] for p in got] == ["a"]
+    assert "someone" not in json.dumps(got) and "author" not in got[0] and got[0]["day"] == "2026-11-25"
+    assert got[0]["permalink"] == "https://www.reddit.com/r/LivestreamFail/comments/a/x/"
+
+    streams = [_video(id="v1", upload_date="20261125"), _video(id="v2", upload_date="20261125", embed_id="v2")]
+    filler = [{"start": float(t), "end": t + 5.0, "speaker": "Hasan", "text": f"talking about the economy {t}"}
+              for t in range(0, 3000, 30)]
+    hit = [{"start": 1210.0, "end": 1220.0, "speaker": "Hasan", "text": "Kaya was never wearing a collar, ok?"}]
+    turns_by = {"v1": sorted(filler + hit, key=lambda t: t["start"]), "v2": filler}
+    m = reel.match_post(got[0], streams, turns_by)
+    assert m["vid"] == "v1" and 1020 <= m["t"] <= 1210 and "kaya" in m["how"] and "collar" in m["how"]
+    # a timestamped VOD link wins over the title
+    m = reel.match_post({"title": "Clip", "url": "https://www.twitch.tv/videos/2?t=1h2m3s", "day": "2026-11-25"},
+                        streams, turns_by)
+    assert m == {"vid": "v2", "t": 3723.0, "how": "the timestamp in its link"}
+    # vague titles (common words only, or words that turn up all over) are not matched
+    assert reel.match_post({"title": "Hasan talking about the economy", "url": "", "day": "2026-11-25"},
+                           streams, turns_by) is None
+    # wrong day: not matched
+    assert reel.match_post({**got[0], "day": "2026-11-28"}, streams, turns_by) is None
+
+    # the boost: a matched post lifts a severity-4 moment above a quiet severity-5 one; an uncovered post and a
+    # chat spike become candidates of their own, capped per week
+    sig = [{"kind": "lsf", "vid": "v1", "t": 1200.0, "title": got[0]["title"], "comments": 900, "how": "title words",
+            "permalink": "", "weight": 901},
+           {"kind": "lsf", "vid": "v2", "t": 50.0, "title": "Other", "comments": 3, "how": "title words",
+            "permalink": "", "weight": 4},
+           {"kind": "chat", "vid": "v2", "t": 2400.0, "msgs": 300, "pushback": 40, "share": 0.13, "base": 0.01,
+            "weight": 13}]
+    ok = {"status": "succeeded"}
+    win = lambda text: [{"start": 0.0, "end": 3000.0, "speaker": "Hasan", "text": text}]
+    screened = [(streams[0], win("kaya was never wearing a collar"), {**ok, "result": {"moments": [
+                    {"start": 1210, "end": 1220, "stance": "own_view", "category": "creator_drama", "severity": 4,
+                     "quote": "kaya was never wearing a collar", "why": "w"}]}}),
+                (streams[1], win("a quiet bad take"), {**ok, "result": {"moments": [
+                    {"start": 900, "end": 910, "stance": "own_view", "category": "other", "severity": 5,
+                     "quote": "a quiet bad take", "why": "w"}]}})]
+    cands = reel.candidates({**st, "screen_min_severity": 4}, screened, sig)
+    assert [(c["vid"], c["start"]) for c in cands] == [("v2", 50.0), ("v1", 1210), ("v2", 900), ("v2", 2400.0)]
+    by = {(c["vid"], c["start"]): c for c in cands}
+    assert by[("v1", 1210)]["rank"] == 4 + 3 and [s["kind"] for s in by[("v1", 1210)]["signals"]] == ["lsf"]
+    assert by[("v2", 50.0)]["severity"] == 0 and by[("v2", 50.0)]["quote"] == "" and by[("v2", 50.0)]["rank"] == 6 + 2
+    assert by[("v2", 900)]["rank"] == 5 and by[("v2", 2400.0)]["rank"] == 4 + 1
+    plain = reel.candidates({**st, "screen_min_severity": 4, "signal_max_lsf": 0, "signal_max_chat": 0}, screened, sig)
+    assert [(c["vid"], c["start"]) for c in plain] == [("v1", 1210), ("v2", 900)]
+    assert reel.candidates({**st, "screen_min_severity": 4}, screened)[0]["start"] == 900   # no signals: by severity
+    note = reel.signal_note(by[("v1", 1210)]["signals"])
+    assert "900 comments" in note and "someone" not in note
+    [pub] = reel.public_signals(by[("v1", 1210)]["signals"])
+    assert set(pub) == {"kind", "t", "title", "comments", "permalink", "how"}

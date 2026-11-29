@@ -76,7 +76,7 @@ async function mountPlayer(c) {
   let failed = false;
   if (sim) { clearInterval(sim); sim = null; }
   try {
-    if (c.embed_type === 'twitch' && !twitchGone('twitch', c.date)) {
+    if (c.embed_type === 'twitch' && !c.vod_gone && !twitchGone('twitch', c.date)) {
       await loadScript('https://player.twitch.tv/js/embed/v1.js');
       const tw = new Twitch.Player(box, { video: String(c.embed_id).replace(/^v/, ''), parent: [cfg.site_domain],
         width: '100%', height: '100%', autoplay: false, time: fmtTime(c.start).replace(/(\d+):(\d+):(\d+)/, '$1h$2m$3s') });
@@ -97,7 +97,7 @@ async function mountPlayer(c) {
   box.hidden = true; $('#slider').hidden = false;
   $('#slider .note').textContent = failed
     ? 'The video player could not load (an ad or script blocker can cause this). The clock below plays the clip\u2019s transcript and chat.'
-    : twitchGone(c.embed_type, c.date)
+    : c.vod_gone || twitchGone(c.embed_type, c.date)
     ? "Twitch deletes past broadcasts about 60 days after the stream, so this video is gone. The clock below plays the clip's transcript and chat."
     : "The original video is no longer available. The clock below plays the clip's transcript and chat.";
   const range = $('#range'); range.min = Math.floor(c.start); range.max = Math.ceil(c.end);
@@ -158,7 +158,7 @@ const SUBS = ['LivestreamFail', 'Hasan_Piker', 'Destiny'];
 function vodLink(c) {
   const t = Math.max(Math.floor(c.start) - 3, 0);
   const id = String(c.embed_id || '');
-  if (c.embed_type === 'twitch' && id && !twitchGone('twitch', c.date))
+  if (c.embed_type === 'twitch' && id && !c.vod_gone && !twitchGone('twitch', c.date))
     return `https://www.twitch.tv/videos/${id.replace(/^v/, '')}?t=${Math.floor(t / 3600)}h${Math.floor(t / 60) % 60}m${t % 60}s`;
   if (c.embed_type === 'youtube' && id) return `https://www.youtube.com/watch?v=${encodeURIComponent(id)}&t=${t}s`;
   return null;
@@ -226,7 +226,42 @@ function clamped(h, t) {
   requestAnimationFrame(() => { if (p.scrollHeight <= p.clientHeight + 2) b.remove(); });
   return [el('h3', { text: h }), p, b];
 }
+// what drew attention outside the stream (reel.py VERSION 10): r/LivestreamFail posts, chat pushback spikes
+function signalsNote(sigs) {
+  if (!sigs || !sigs.length) return [];
+  const pct = x => `${Math.round(x * 100)}%`;
+  return [el('h3', { text: 'Reaction at the time' }), el('ul', { class: 'cnum' }, ...sigs.map(s => s.kind === 'lsf'
+    ? el('li', {}, document.createTextNode('r/LivestreamFail: '),
+        safeUrl(s.permalink) ? el('a', { href: s.permalink, target: '_blank', rel: 'noopener noreferrer nofollow', text: `“${s.title}”` }) : `“${s.title}”`,
+        document.createTextNode(` · ${s.comments.toLocaleString()} comments`))
+    : el('li', { text: `Chat at ${fmtTime(s.t)}: ${s.pushback} of ${s.msgs} messages pushed back (${pct(s.share)}; ${pct(s.base)} is usual for the stream)` })))];
+}
+// "Wrong on camera": a false or misleading fact-check, played from a few seconds before his words
+function renderWrong(c) {
+  const f = c.fact || c;
+  const src = (f.sources || []).filter(x => safeUrl(x.url));
+  const stamp = el('span', { class: 'sev s8', text: 'Wrong on camera' });
+  $('#cardopen').replaceChildren(el('span', { class: stamp.className, text: stamp.textContent }),
+    el('span', { class: 'cotitle', text: f.claim }), el('span', { class: 'cogo', text: 'Read ▸' }));
+  $('#card').replaceChildren(...[
+    el('button', { type: 'button', class: 'cardclose', onclick: () => sheet(false) }, 'Close ✕'),
+    el('div', { class: 'cmeta' }, stamp, vbadge(f.verdict), el('span', { class: 'tag', text: (f.topic || '').replace(/_/g, ' ') }),
+      el('span', { class: 'tag', text: `${f.confidence} confidence` })),
+    correctionNote(f),
+    el('h2', { text: f.claim }),
+    el('div', { class: 'cwhen', text: `${fmtDate(c.date)} · ${c.stream_title} · ${fmtTime(c.t)}` }),
+    el('blockquote', { text: `“${f.quote}”` }),
+    f.correction ? el('p', {}, el('b', { text: 'What’s accurate: ' }), document.createTextNode(f.correction)) : null,
+    ...clamped('How it was checked', f.explanation),
+    src.length ? el('ul', { class: 'cex' }, ...src.map(x => el('li', {}, el('a', { href: safeUrl(x.url), target: '_blank', rel: 'noopener noreferrer nofollow', text: x.title || x.url })))) : null,
+    el('div', { class: 'row cfoot' }, shareButton({ id: c.fact_id }, `${VERDICT[f.verdict]}: ${f.claim}`), redditButton(c), reportBox('fact', { id: c.fact_id }))].filter(x => x != null));
+  $('#full').href = watchUrl(c.video_id, c.start);
+  $('#lines').replaceChildren(...c.lines.map(l => el('div', { class: 'turn' + (l.speaker === 'Media' ? ' media' : ''), 'data-t': l.t,
+    onclick: () => { player && player.seek(l.t); } },
+    el('span', { class: 't', text: fmtTime(l.t) }), el('span', {}, el('span', { class: 'who', text: l.speaker }), document.createTextNode(l.text)))));
+}
 function renderCard(c) {
+  if (c.kind === 'wrong') return renderWrong(c);
   const sev = el('span', { class: `sev s${Math.min(Math.max(c.severity, 1), 10)}`, title: 'Severity on the rubric, 1-10', text: `${c.severity}/10` });
   const meta = el('div', { class: 'cmeta' }, sev,
     ...c.categories.map(x => el('span', { class: 'tag', text: CAT(x) })),
@@ -247,7 +282,7 @@ function renderCard(c) {
     c.quote ? el('blockquote', { text: `“${c.quote}”` }) : null,
     ...sec('What he said', c.summary), ...clamped('Context', c.nuance),
     el('details', { class: 'more' }, el('summary', { text: 'More: why it’s here, chat’s reaction, chat in numbers' }),
-      ...sec('Why it’s here', c.why_notable), ...sec('Chat’s reaction', c.chat_reaction), ex,
+      ...sec('Why it’s here', c.why_notable), ...signalsNote(c.signals), ...sec('Chat’s reaction', c.chat_reaction), ex,
       ...chatNumbers(c.chat_metrics),
       c.segment_reason ? el('p', { class: 'cwhen', style: 'margin-top:10px',
         text: `Segment: ${fmtTime(c.end - c.start)}. ${c.segment_reason}` }) : null),
@@ -563,7 +598,10 @@ async function show(i) {
   clip = reel.clips[idx];
   playing = false; $('#play').textContent = 'Play clip';
   $('#count').textContent = `${idx + 1} / ${reel.clips.length}` + (reel.withdrawn ? ` · ${reel.withdrawn} withdrawn` : '');
-  history.replaceState(history.state, '', `?week=${reel.week}&clip=${idx + 1}` + (view !== 'clips' ? `&view=${view}` : ''));
+  // wrong-on-camera cards come first; ?clip=N still means the Nth ordinary clip, so older shared links keep working
+  const nw = reel.nWrong || 0;
+  history.replaceState(history.state, '', `?week=${reel.week}&` + (idx < nw ? `wrong=${idx + 1}` : `clip=${idx - nw + 1}`) +
+    (view !== 'clips' ? `&view=${view}` : ''));
   renderCard(clip);
   if (rscroll && !rscroll.pinned) rscroll.resume();   // a new clip starts live
   loadChat(clip);
@@ -576,6 +614,12 @@ async function show(i) {
 async function loadWeek(week) {
   try { reel = await api('/api/reels/' + encodeURIComponent(week)); }
   catch (e) { reel = null; }
+  if (reel) {   // each false/misleading check with a clip (reel.py wrong_cards), first; withdrawn checks drop out
+    const facts = new Map((reel.fact_checks || []).map(f => [f.id, f]));
+    const wrong = (reel.wrong || []).filter(w => facts.has(w.fact_id)).map(w => ({ ...w, fact: facts.get(w.fact_id) }));
+    reel.nWrong = wrong.length;
+    reel.clips = [...wrong, ...(reel.clips || [])];
+  }
   if (view === 'facts') renderFacts();
   if (view === 'trophies') renderTrophies();
   if (view === 'chatvs') renderWeekChatvs();
@@ -586,7 +630,7 @@ async function loadWeek(week) {
     return;
   }
   $('#empty').hidden = true; $('#stage').hidden = view !== 'clips';
-  const want = Math.max((+qs.get('clip') || 1) - 1, 0);
+  const want = qs.get('wrong') ? Math.max(+qs.get('wrong') - 1, 0) : qs.get('clip') ? reel.nWrong + Math.max(+qs.get('clip') - 1, 0) : 0;
   show(reel.week === qs.get('week') ? Math.min(want, reel.clips.length - 1) : 0);
 }
 
@@ -618,7 +662,7 @@ function tick() {
   $('#week').replaceChildren(...weeks.map(w => el('option', { value: w.week,
     text: `Week of ${w.week} – ${w.week_end} (${w.clips} clip${w.clips === 1 ? '' : 's'})` })));
   if (weeks.some(w => w.week === qs.get('week'))) $('#week').value = qs.get('week');
-  $('#week').addEventListener('change', e => { qs.delete('clip'); loadWeek(e.target.value); });
+  $('#week').addEventListener('change', e => { qs.delete('clip'); qs.delete('wrong'); loadWeek(e.target.value); });
   $('#prev').addEventListener('click', () => show(idx - 1));
   $('#next').addEventListener('click', () => show(idx + 1));
   document.addEventListener('keydown', e => {

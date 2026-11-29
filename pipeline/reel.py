@@ -45,7 +45,12 @@ from rhetoric import api_client, read_jsonl
 
 log = get_logger("reel")
 DEFAULTS = {"model": "claude-opus-5-5", "screen_effort": "low", "judge_effort": "high",
-            "window_s": 720, "overlap_s": 60, "screen_min_severity": 5, "max_judge": 30, "max_clips": 10,
+            "window_s": 720, "overlap_s": 60, "screen_min_severity": 5, "max_judge": 36, "max_clips": 10,
+            # outside signals (VERSION 10): r/LivestreamFail posts (features.reddit_dir) and chat pushback spikes
+            # boost the moments they point at; at most this many uncovered ones a week are judged on their own
+            "signals": True, "signal_max_lsf": 8, "signal_max_chat": 6, "signal_chat_per_stream": 3,
+            "chatvs_min_pushback": 12, "chatvs_ratio": 2.5,
+            "wrong_lead_s": 8, "wrong_max_s": 90, "wrong_min_s": 12, "wrong_min_importance": 3,
             "min_severity": 5, "context_s": 600, "chat_max": 400, "clip_min_s": 15, "clip_max_s": 900,
             "fact_effort": "medium",  "fact_min_importance": 3, "fact_search_uses": 5,
             # claims rated 1-2 are checked too, for streams from this date on (YYYYMMDD), and listed folded on the
@@ -68,10 +73,16 @@ DEFAULTS = {"model": "claude-opus-5-5", "screen_effort": "low", "judge_effort": 
             "chat_effort": "low", "chat_per_request": 400, "verify_effort": "high"}   # chat check: messages per request
 CATEGORIES = ["antisemitism", "nazi_or_holocaust_comparison", "justifying_or_glorifying_violence",
               "dehumanization_or_bigotry", "targeting_individuals", "conspiracy", "anti_american",
-              "misinformation", "other"]
+              "misinformation", "contradiction_or_hypocrisy", "campism", "mocking_victims", "inflammatory",
+              "creator_drama", "other"]
 STANCES = ["own_view", "joke_or_bait", "reading_or_quoting", "condemning", "unclear"]
 WEEK_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-VERSION = 9          # bump when selection logic changes: auto rebuilds reels made by an older version (from cache)
+VERSION = 10         # bump when selection logic changes: auto rebuilds reels made by an older version (from cache)
+# 10 (2026-11-29, owner: "more drama focused ... something a critic of hasan would find interesting"): the rubric
+# aims at what a critic would find notable; r/LivestreamFail posts and chat pushback spikes boost candidates (and add
+# a few of their own); judge answers are asked again (JUDGE_KEY 3), screens and fact-checks are reused from cache;
+# every false/misleading fact-check gets a "Wrong on camera" clip (wrong_cards, no Claude call)
+JUDGE_KEY = 3
 _NONWORD = re.compile(r"[^a-z0-9]+")
 
 
@@ -89,9 +100,11 @@ TOPICS = ["israel_palestine", "us_politics", "elections_and_polls", "economy", "
           "other"]
 VERDICTS = ["accurate", "mostly_accurate", "misleading", "false", "unsupported", "not_checkable"]
 
-RUBRIC = """You review machine transcripts of HasanAbi's (Hasan Piker's) Twitch streams for a weekly reel of the most
-egregious things HE said that week. The reel is read by people on all sides, so it must be fair, accurate and
-consistent. Your job is judgement with nuance, not keyword matching.
+RUBRIC = """You review machine transcripts of HasanAbi's (Hasan Piker's) Twitch streams for a weekly reel of the
+moments from that week that a critic of Hasan would find most notable: the things HE said that drew, or would draw,
+criticism, backlash or drama. The reel is read by people on all sides, so it must be fair, accurate and consistent:
+the point is to show what he really said, in context, not to make him look worse than he did. Your job is judgement
+with nuance, not keyword matching.
 
 Whose words count
 - Only Hasan's own words. Lines are labelled: "Hasan" (his voice), "Guest", "Media" (videos and clips he plays),
@@ -100,7 +113,7 @@ Whose words count
   unless he then endorses it. Watch for cues: "X says", "this guy wrote", "look at this", quoting critics, mocking.
 - Condemning or mocking a view is the opposite of holding it.
 
-What is NOT egregious by itself
+What is NOT notable by itself
 - Profanity, insults of politicians, harsh but mainstream political criticism.
 - Criticism of Israeli or US government policy, including calling the war in Gaza a genocide (a position held by
   many scholars and rights groups). It becomes notable when it crosses into the categories below.
@@ -118,14 +131,38 @@ any ethnicity or religion)
 - conspiracy: unfounded conspiracy claims stated as fact.
 - anti_american: contempt for America or Americans as such (not criticism of policy).
 - misinformation: clearly false factual claims stated as fact.
+- contradiction_or_hypocrisy: he contradicts a view or claim he stated before (on stream or in public), changes his
+  account of a past controversy, or holds others to a standard on a view or claim that he breaks himself. Two
+  things are NOT hypocrisy: channel conduct versus views (moderating chat under platform rules, e.g. banning a
+  chatter who calls for attacking police, is conduct, not a position; he can hold a view he can't say on stream),
+  and his analysis of someone else's decisions (explaining or predicting what a politician does is commentary, not
+  his own position).
+- campism: excusing, defending or minimising the abuses of states or armed groups opposed to the US and its allies
+  (Russia, China, Iran, North Korea, Hamas, Hezbollah, the Houthis and the like) while condemning the same from the
+  US or its allies.
+- mocking_victims: mocking or making light of victims of violence, war, disasters or crimes, whichever side they are on.
+- inflammatory: extreme or inflammatory statements that do not fit a category above.
+- creator_drama: attacks on, accusations against or feuds with other creators and public figures (named people),
+  including mocking their families, relationships or looks, and statements about his own controversies.
 
-Severity 1-10 (for what he actually said, in context)
-- 1-3: harsh, crude or one-sided, but within mainstream political argument.
-- 4-5: inflammatory; many people across the spectrum would find it offensive.
-- 6-7: what major news outlets or civil-rights organisations would call extremist, bigoted or justifying violence.
+What makes a moment stand out for this reel (raise it within its band, never above what he said supports)
+- Attacks on named people, especially accusations or personal mockery beyond policy criticism.
+- Statements that drew backlash: his own chat pushing back hard, other streamers or the press reacting. The prompt
+  may tell you about an r/LivestreamFail post or a chat pushback spike at that time; use it as a pointer to look,
+  never as evidence of what he said.
+- Contradictions and hypocrisy within the rules above, and campism.
+Not by itself: games, food, hype, banter, ordinary jokes, or him reacting to a video without saying much himself.
+
+Severity 1-10 (how notable what he actually said is, in context)
+- 1-3: harsh, crude or one-sided, but within mainstream political argument; routine streamer banter or feuding.
+- 4-5: inflammatory; many people across the spectrum would find it offensive; a clear contradiction or attack on a
+  named person that drew (or plainly would draw) backlash.
+- 6-7: what major news outlets or civil-rights organisations would call extremist, bigoted or justifying violence;
+  serious unfounded accusations against a named person; mocking victims of violence.
 - 8-10: explicit endorsement of violence against civilians, slurs, denial of atrocities, calls to harm people.
 A joke lowers severity only when the target of the joke is clearly not the people harmed; a "joke" celebrating
 violence or using a slur still counts. Mitigating context he gives (caveats, condemnations) lowers it.
+Nothing you write may change his meaning: if the fuller context makes it less notable, say so and score it lower.
 
 Accuracy
 - Transcripts are machine-made and can mishear words. If a key line looks garbled or the speaker label looks wrong,
@@ -161,12 +198,13 @@ JUDGE_SCHEMA = {
     "required": ["keep", "stance", "severity", "confidence", "categories", "title", "summary", "why_notable",
                  "nuance", "chat_reaction", "chat_examples", "quote", "clip_start", "clip_end", "segment_reason"],
     "properties": {
-        "keep": {"type": "boolean", "description": "true if this belongs in a reel of his most egregious statements"},
+        "keep": {"type": "boolean", "description": "true if this belongs in a reel of the week's most notable moments for a critic"},
         "stance": {"type": "string", "enum": STANCES},
         "severity": {"type": "integer", "description": "1 to 10 on the rubric"},
         "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
         "categories": {"type": "array", "items": {"type": "string", "enum": CATEGORIES}},
-        "title": {"type": "string", "description": "neutral, factual, at most 80 characters, no editorialising"},
+        "title": {"type": "string", "description": "plain and factual, at most 80 characters, no editorialising, "
+                                                   "no puns or clever headlines"},
         "summary": {"type": "string", "description": "what he said, 1-2 sentences"},
         "why_notable": {"type": "string", "description": "why it ranks, tied to the rubric"},
         "nuance": {"type": "string", "description": "context, caveats he gave, what he did not say, transcript doubts"},
@@ -603,9 +641,9 @@ def screen_requests(cfg, st, con, streams) -> tuple[list, list, bool]:
             else:
                 user = (f"Stream: {v['title']} ({v['upload_date']}). Transcript window "
                         f"{fmt(w[0]['start'])}-{fmt(w[-1]['end'])}.\n\n"
-                        f"1. moments: every moment in this window where Hasan himself may have said something egregious "
-                        f"under the rubric (severity 4 or more), with the stance you can tell from this window. Most "
-                        f"windows have none: return an empty list then.\n"
+                        f"1. moments: every moment in this window where Hasan himself said something a critic would "
+                        f"find notable under the rubric (severity 4 or more), with the stance you can tell from this "
+                        f"window. Most windows have none: return an empty list then.\n"
                         f"2. claims: the checkable factual claims Hasan himself states as fact in this window (events, "
                         f"numbers, what someone said or did, history, science). Not opinions, predictions, hyperbole, "
                         f"jokes, or things he is reading aloud. Rate how consequential each is. Often there are none.\n\n"
@@ -614,7 +652,11 @@ def screen_requests(cfg, st, con, streams) -> tuple[list, list, bool]:
     return need, have, waiting
 
 
-def candidates(st, screened) -> list[dict]:
+def candidates(st, screened, signals: list[dict] | None = None) -> list[dict]:
+    """Moments for the judge: the screen's, ranked by severity plus a boost when an outside signal (an
+    r/LivestreamFail post matched to the moment, a chat pushback spike) is near; then signals that no screened moment
+    covers, as candidates of their own (at most signal_max_lsf / signal_max_chat a week)."""
+    signals = signals or []
     out = []
     for v, w, got in screened:
         if got.get("status") != "succeeded":
@@ -632,7 +674,238 @@ def candidates(st, screened) -> list[dict]:
         if any(k["vid"] == m["vid"] and abs(k["start"] - m["start"]) < 60 for k in kept):
             continue
         kept.append(m)
-    return kept[: st["max_judge"]]
+    for m in kept:
+        m["signals"] = [s for s in signals if near(s, m)]
+        m["rank"] = m["severity"] + signal_boost(m["signals"])
+    extra = []
+    for kind, cap, rank in (("lsf", st["signal_max_lsf"], 6), ("chat", st["signal_max_chat"], 4)):
+        own = sorted((s for s in signals if s["kind"] == kind), key=lambda s: -s["weight"])
+        n = 0
+        for s in own:
+            if n >= cap or any(near(s, m) for m in kept + extra):
+                continue
+            n += 1
+            same = [x for x in signals if near(x, {"vid": s["vid"], "start": s["t"], "end": s["t"] + 60})]
+            extra.append({"vid": s["vid"], "start": s["t"], "end": s["t"] + 60, "stance": "unclear",
+                          "category": "other", "severity": 0, "quote": "", "why": "", "signals": same,
+                          "rank": rank + signal_boost(same)})
+    both = sorted(kept + extra, key=lambda m: (-m["rank"], -m["severity"], m["vid"], m["start"]))
+    return both[: st["max_judge"]]
+
+
+# ---------------------------------------------------------------- outside signals: r/LivestreamFail, chat pushback
+LSF_NAME = re.compile(r"(?<!mehdi )\b(?:hasan\s?abi|hasan|piker|hasanthehun)\b", re.I)
+LSF_GENERIC = set("""hasan hasanabi piker reacts react reacting reaction stream streamer streams chat clip clips says
+saying said talks talking responds response finds found shows explains thinks gets goes after during live twitch
+youtube video videos kick funny drama again finally still being other people someone something everyone thoughts
+literally actually today tonight first time years year week calls called asks asked about""".split())
+_TWITCH_T = re.compile(r"twitch\.tv/videos/(\d+)\S*?[?&]t=(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?", re.I)
+_YT_T = re.compile(r"(?:youtu\.be/|youtube\.com/watch\?\S*?v=)([\w-]{11})\S*?[?&]t=(\d+)", re.I)
+_REDDIT_USER = re.compile(r"/?\bu/[\w-]+", re.I)
+
+
+def near(s: dict, m: dict) -> bool:
+    """A signal at s['t'] belongs to a moment when it falls from 5 minutes before the moment to 5 minutes after it
+    (an LSF title match points at a 3-minute stretch; a pushback minute comes just after what drew it)."""
+    return s["vid"] == m["vid"] and m["start"] - 300 <= s["t"] <= m.get("end", m["start"]) + 300
+
+
+def signal_boost(sigs: list[dict]) -> float:
+    """How far up an outside signal moves a moment: +2 for a matched r/LivestreamFail post (+1 more past 500
+    comments), +1 for a chat pushback spike."""
+    lsf = [s for s in sigs if s["kind"] == "lsf"]
+    b = (2 + (1 if max(s.get("comments", 0) for s in lsf) >= 500 else 0)) if lsf else 0
+    return b + (1 if any(s["kind"] == "chat" for s in sigs) else 0)
+
+
+def signal_note(sigs: list[dict]) -> str:
+    """What the judge is told about a moment's outside signals (never usernames)."""
+    out = []
+    for s in sigs:
+        if s["kind"] == "lsf":
+            out.append(f"an r/LivestreamFail post near {fmt(s['t'])}, titled \"{s['title']}\" ({s['comments']} "
+                       f"comments; matched by {s['how']})")
+        else:
+            out.append(f"a chat pushback spike at {fmt(s['t'])}: {s['pushback']} of {s['msgs']} messages in that "
+                       f"minute pushed back ({round(100 * s['share'])}%, against {round(100 * s['base'])}% usual "
+                       f"for the stream)")
+    return "; ".join(out)
+
+
+def lsf_files(cfg) -> list[Path]:
+    """r/LivestreamFail posts files from the Reddit pulls (features.reddit_dir: the weekly panel's and the broad pulls)."""
+    d = ((cfg.get("features") or {}).get("reddit_dir") or "").strip()
+    rootd = Path(d).expanduser() if d else None
+    if not rootd or not rootd.is_dir():
+        return []
+    return sorted(p for p in rootd.glob("*/*/r_LivestreamFail_posts_*.zip")
+                  if p.parts[-3] not in ("histories", "repull") and not p.parts[-3].startswith("bb_"))
+
+
+def lsf_posts(cfg, week: str) -> list[dict]:
+    """Posts about Hasan (his name or channel in the title or link) created from the week's Sunday to the Monday after
+    it (US Eastern dates). Only the title, link, comment count and time are kept: never who posted."""
+    import zipfile
+    lo = dt.date.fromisoformat(week)
+    hi = lo + dt.timedelta(days=8)
+    seen, out = set(), []
+    for p in lsf_files(cfg):
+        m = re.search(r"_(\d{4}-\d{2}-\d{2})_to_(\d{4}-\d{2}-\d{2})\.zip$", p.name)
+        if not m or dt.date.fromisoformat(m[2]) < lo or dt.date.fromisoformat(m[1]) > hi:
+            continue
+        try:
+            with zipfile.ZipFile(p) as z:
+                for name in z.namelist():
+                    with z.open(name) as f:
+                        for line in f:
+                            try:
+                                o = json.loads(line)
+                            except ValueError:
+                                continue
+                            if not isinstance(o, dict) or o.get("id") in seen:
+                                continue
+                            title, url = str(o.get("title") or ""), str(o.get("url") or "")
+                            if not LSF_NAME.search(title + " " + url):
+                                continue
+                            try:
+                                when = dt.datetime.fromtimestamp(int(float(o.get("created_utc"))), dt.timezone.utc)
+                            except (TypeError, ValueError):
+                                continue
+                            day = (when - dt.timedelta(hours=5)).date()          # US Eastern (standard time)
+                            if not lo <= day <= hi:
+                                continue
+                            seen.add(o.get("id"))
+                            link = str(o.get("permalink") or "")
+                            out.append({"id": o.get("id"), "title": " ".join(_REDDIT_USER.sub("", title).split()),
+                                        "url": url, "day": day.isoformat(),
+                                        "comments": int(o.get("num_comments") or 0),
+                                        "permalink": ("https://www.reddit.com" + link) if link.startswith("/r/") else ""})
+        except (OSError, zipfile.BadZipFile) as e:
+            log.warning("LSF posts %s: %s", p.name, e)
+    return out
+
+
+def title_words(title: str) -> set[str]:
+    return {w for w in norm(title).split() if len(w) >= 4 and w not in STOP and w not in LSF_GENERIC}
+
+
+def match_post(post: dict, streams: list[dict], turns_by: dict[str, list[dict]]) -> dict | None:
+    """Where in the week's streams a post points: a Twitch VOD or YouTube link with a timestamp, else the 3-minute
+    stretch of Hasan's own lines that shares the most distinctive title words (at least 2, weighted by how rare each
+    word is in that stream), in the stream of the post's day or the day before. A title whose best words turn up in
+    more than 3 separate places is too vague and is not matched."""
+    for rx, kind in ((_TWITCH_T, "twitch"), (_YT_T, "youtube")):
+        g = rx.search(post["url"])
+        if not g:
+            continue
+        for v in streams:
+            eid = str(v.get("embed_id") or "").lstrip("v")
+            if v.get("embed_type") == kind and eid and eid == g[1].lstrip("v"):
+                t = (int(g[2] or 0) * 3600 + int(g[3] or 0) * 60 + int(g[4] or 0)) if kind == "twitch" else int(g[2])
+                return {"vid": v["id"], "t": float(t), "how": "the timestamp in its link"}
+    words = title_words(post["title"])
+    if len(words) < 2:
+        return None
+    # names and other capitalised words (Kaya, Hila, Fuentes): a match needs one of them, or 3+ rarer words
+    strong = {w for w in words if any(norm(x).strip() == w for x in re.findall(r"\b[A-Z][\w']+", post["title"]))}
+    import math
+    day = dt.date.fromisoformat(post["day"])
+    days = {day.strftime("%Y%m%d"), (day - dt.timedelta(days=1)).strftime("%Y%m%d")}
+    spots = []
+    for v in streams:
+        if v["upload_date"] not in days:
+            continue
+        lines = [t for t in turns_by.get(v["id"], []) if t["speaker"] in ("Hasan", "Auto-captions")]
+        if not lines:
+            continue
+        wins, t0, last = [], lines[0]["start"], lines[-1]["start"]
+        while t0 <= last:
+            wins.append((t0, set(norm(" ".join(x["text"] for x in lines if t0 <= x["start"] < t0 + 180)).split())))
+            t0 += 60
+        df = {w: sum(1 for _, ws in wins if w in ws) for w in words}
+        for t0, ws in wins:
+            hit = words & ws
+            if len(hit) >= 2:
+                spots.append((sum(math.log(len(wins) / df[w]) for w in hit), len(hit), v["id"], t0, sorted(hit),
+                              bool(hit & strong)))
+    if not spots:
+        return None
+    spots.sort(key=lambda s: (-s[1], -s[0]))
+    best = spots[0]
+    places = []
+    for s in spots:                          # separate places with the best number of matched words
+        if s[1] == best[1] and not any(p[2] == s[2] and abs(p[3] - s[3]) <= 180 for p in places):
+            places.append(s)
+    if len(places) > 3 or best[0] < 4.0 or not (best[5] or (best[1] >= 3 and best[0] >= 9.0)):
+        return None
+    return {"vid": best[2], "t": float(best[3]), "how": "title words " + ", ".join(best[4]),
+            "score": round(best[0], 1)}
+
+
+def chatvs_cache(cfg) -> dict:
+    try:
+        from features import work_dir
+        return json.loads((work_dir(cfg) / "chatvs_minutes.json").read_text(encoding="utf-8"))
+    except (ImportError, OSError, ValueError):
+        return {}
+
+
+def pushback_minutes(cfg, st, con, vid: str, cache: dict | None = None) -> list[dict]:
+    """Chat pushback spikes for one stream, as features.py finds them for Chat vs Hasan (its minute counts, cached in
+    archive/features/chatvs_minutes.json; counted here from public chat when that has no entry): minutes with 20+
+    messages where pushback words are at least chatvs_min_pushback messages and chatvs_ratio times the stream's usual
+    share. The strongest few, one per 5 minutes, only where Hasan himself is talking."""
+    cache = chatvs_cache(cfg) if cache is None else cache
+    mins = {int(k): x for k, x in ((cache.get(vid) or {}).get("minutes") or {}).items()}
+    if not mins:
+        try:
+            from features import PUSHBACK
+        except ImportError:
+            return []
+        acc: dict[int, list[int]] = {}
+        for t, text in con.execute("SELECT t, text FROM chat WHERE video_id=? AND kind='msg' AND deleted=0", (vid,)):
+            m = acc.setdefault(int(t // 60), [0, 0])
+            m[0] += 1
+            m[1] += 1 if text and PUSHBACK.search(text) else 0
+        mins = {k: [n, p] for k, (n, p) in acc.items()}
+    busy = sorted(x[1] / x[0] for x in mins.values() if x[0] >= 20)
+    if not busy:
+        return []
+    base = busy[len(busy) // 2]
+    talking = {int(r[0] // 60) for r in con.execute(
+        "SELECT start FROM turns WHERE video_id=? AND speaker IN ('Hasan', 'Auto-captions')", (vid,))}
+    found = []
+    for k, x in mins.items():
+        n, push = x[0], x[1]
+        if n >= 20 and push >= st["chatvs_min_pushback"] and push / n >= max(base * st["chatvs_ratio"], 0.06) and \
+                (k in talking or k - 1 in talking):
+            found.append({"kind": "chat", "vid": vid, "t": float(k * 60), "msgs": n, "pushback": push,
+                          "share": round(push / n, 3), "base": round(base, 3), "weight": (push / n) / max(base, 0.01)})
+    found.sort(key=lambda s: -s["weight"])
+    picked = []
+    for s in found:
+        if all(abs(s["t"] - p["t"]) > 300 for p in picked):
+            picked.append(s)
+        if len(picked) >= st["signal_chat_per_stream"]:
+            break
+    return picked
+
+
+def week_signals(cfg, st, con, streams: list[dict], week: str) -> list[dict]:
+    """The outside signals for a week's streams: r/LivestreamFail posts matched to a moment, and chat pushback spikes."""
+    if not st.get("signals", True):
+        return []
+    out = []
+    turns_by = {v["id"]: turns_of(con, v["id"]) for v in streams}
+    for post in lsf_posts(cfg, week):
+        hit = match_post(post, streams, turns_by)
+        if hit:
+            out.append({"kind": "lsf", **hit, "title": post["title"][:200], "comments": post["comments"],
+                        "permalink": post["permalink"], "weight": 1 + post["comments"]})
+    cache = chatvs_cache(cfg)
+    for v in streams:
+        out += pushback_minutes(cfg, st, con, v["id"], cache)
+    return out
 
 
 # ---------------------------------------------------------------- pass 2: judge
@@ -649,16 +922,24 @@ def judge_requests(cfg, st, con, streams, cands) -> tuple[list, list, bool]:
         v = by_id[m["vid"]]
         text, turns, chat = judge_input(st, con, v, m)
         chat_text = "\n".join(f"[{c['t']:.0f}s {fmt(c['t'])}] {c['text']}" for c in chat)
-        key = h("judge", 2, st["model"], v["id"], m["start"], text, chat_text)
+        sig = signal_note(m.get("signals") or [])
+        key = h("judge", JUDGE_KEY, st["model"], v["id"], m["start"], text, chat_text, sig)
         got = cache_get(cfg, "judge", key)
         if usable(got):
             have.append((v, m, turns, chat, got))
         elif key in flying:
             waiting = True
         else:
-            user = (f"Stream: {v['title']} ({v['upload_date']}).\nThe first pass flagged this moment: "
-                    f"{fmt(m['start'])}-{fmt(m['end'])}, {m['category']}, stance {m['stance']}, severity {m['severity']}: "
-                    f"\"{m['quote']}\" ({m['why']}).\n\nMake the final call with the full context below. Decide again "
+            if m.get("quote"):
+                flagged = (f"The first pass flagged this moment: {fmt(m['start'])}-{fmt(m['end'])}, {m['category']}, "
+                           f"stance {m['stance']}, severity {m['severity']}: \"{m['quote']}\" ({m['why']}).")
+            else:
+                flagged = (f"The first pass did not flag anything here. This time ({fmt(m['start'])}) is here only "
+                           f"because of an outside signal. Find what Hasan himself said that drew it, if anything; "
+                           f"when it was a video, a guest, a game or nothing notable from him, set keep to false.")
+            user = (f"Stream: {v['title']} ({v['upload_date']}).\n{flagged}\n"
+                    + (f"Outside signals: {sig}. They only say where people reacted; judge what he said.\n" if sig else "")
+                    + f"\nMake the final call with the full context below. Decide again "
                     f"whose words they are and whether he means them; score severity on the rubric; write the nuance a "
                     f"fair reader would need; describe the chat's reaction from the chat lines (no usernames).\n"
                     f"Then choose the segment for the reel from line timestamps. Make it as long as the point needs and "
@@ -757,8 +1038,23 @@ def clip_from(st, v, m, turns, chat, got, con=None) -> dict | None:
             "categories": r["categories"], "title": r["title"], "summary": r["summary"],
             "why_notable": r["why_notable"], "nuance": r["nuance"], "chat_reaction": r["chat_reaction"],
             "chat_examples": examples, "quote": r["quote"], "segment_reason": r.get("segment_reason", ""),
-            "chat_metrics": metrics,
+            "chat_metrics": metrics, "signals": public_signals(m.get("signals") or []),
+            "rank": r["severity"] + signal_boost(m.get("signals") or []),
             "lines": lines}
+
+
+def public_signals(sigs: list[dict]) -> list[dict]:
+    """The outside signals shown with a clip: the post's title, comment count and link (no usernames), or the chat
+    pushback numbers."""
+    out = []
+    for s in sigs:
+        if s["kind"] == "lsf":
+            out.append({"kind": "lsf", "t": s["t"], "title": s["title"], "comments": s["comments"],
+                        "permalink": s.get("permalink", ""), "how": s["how"]})
+        else:
+            out.append({"kind": "chat", "t": s["t"], "msgs": s["msgs"], "pushback": s["pushback"],
+                        "share": s["share"], "base": s["base"]})
+    return out
 
 
 # ---------------------------------------------------------------- pass 3: fact-check
@@ -842,6 +1138,56 @@ def fact_from(v, c, turns, got) -> dict | None:
             "quote": c["quote"], "claim": r.get("claim") or c["claim"], "topic": c["topic"], "verdict": r["verdict"],
             "correction": r.get("correction", ""), "explanation": r.get("explanation", ""),
             "confidence": r.get("confidence", "medium"), "importance": c.get("importance"), "sources": sources}
+
+
+def gone(v: dict, now: dt.datetime | None = None) -> bool:
+    """Twitch deletes past broadcasts about 60 days after the stream (its embed then fails): such clips play on the
+    transcript-and-chat clock instead (as reel.html's twitchGone)."""
+    d = str(v.get("upload_date") or "")
+    if v.get("embed_type") != "twitch" or len(d) != 8:
+        return False
+    return ((now or dt.datetime.now()).date() - dt.date(int(d[:4]), int(d[4:6]), int(d[6:]))).days > 61
+
+
+def wrong_card(st, v: dict, f: dict, turns: list[dict], now: dt.datetime | None = None) -> dict:
+    """A "Wrong on camera" clip for one false or misleading fact-check: the stream from wrong_lead_s before his words
+    to the end of the transcript line that holds them (at least wrong_min_s, at most wrong_max_s), with the check."""
+    t = float(f["t"])
+    near_ = [x for x in turns if abs(x["start"] - t) <= 60]
+    hold = [x for x in near_ if f.get("quote") and quoted(f["quote"], norm(x["text"]))]
+    at = [x for x in near_ if x["start"] <= t + 1 <= x["end"] + 1]
+    line = min(hold or at or near_, key=lambda x: abs(x["start"] - t)) if (hold or at or near_) else None
+    a = max(0.0, t - st["wrong_lead_s"])
+    end = max(line["end"] if line else t, t) + 1.5
+    b = min(max(end, a + st["wrong_min_s"]), a + st["wrong_max_s"])
+    lines = [{"t": x["start"], "speaker": x["speaker"], "text": x["text"]} for x in turns if a - 10 <= x["start"] <= b + 5]
+    return {"id": "w-" + f["id"][2:], "kind": "wrong", "fact_id": f["id"], "video_id": v["id"],
+            "stream_title": v["title"], "date": v["upload_date"], "embed_type": v["embed_type"],
+            "embed_id": v["embed_id"], "source_url": v["source_url"], "vod_gone": gone(v, now),
+            "start": round(a, 1), "end": round(b, 1), "t": t, "quote": f["quote"], "title": f["claim"],
+            "claim": f["claim"], "verdict": f["verdict"], "correction": f["correction"],
+            "explanation": f["explanation"], "sources": f["sources"], "topic": f["topic"],
+            "importance": f.get("importance"), "confidence": f["confidence"], "lines": lines}
+
+
+def wrong_cards(st, con, streams: list[dict], facts: list[dict], now: dt.datetime | None = None) -> list[dict]:
+    """Every false or misleading fact-check of importance wrong_min_importance or more, as a clip (no Claude call):
+    false first, then by date and time. Two checks of the same words (within 20 seconds) share one card."""
+    by_id = {v["id"]: v for v in streams}
+    turns: dict[str, list[dict]] = {}
+    order = {"false": 0, "misleading": 1}
+    picked = [f for f in facts if f["verdict"] in order and (f.get("importance") or 0) >= st["wrong_min_importance"]
+              and f["video_id"] in by_id]
+    picked.sort(key=lambda f: (order[f["verdict"]], -(f.get("importance") or 0), f["date"], f["t"]))
+    out = []
+    for f in picked:
+        if any(c["video_id"] == f["video_id"] and abs(c["t"] - f["t"]) < 20 for c in out):
+            continue
+        if f["video_id"] not in turns:
+            turns[f["video_id"]] = turns_of(con, f["video_id"])
+        out.append(wrong_card(st, by_id[f["video_id"]], f, turns[f["video_id"]], now))
+    out.sort(key=lambda c: (order[c["verdict"]], c["date"], c["t"]))
+    return out
 
 
 def last_json(text: str):
@@ -1073,6 +1419,7 @@ def passes(cfg, st, con, streams, week, client, yes, wait, budget):
 
     box = {"client": client}
     send = sender(cfg, st, week, box, yes, budget)
+    signals = None
     while True:
         if box["client"] is not None:
             collect(cfg, box["client"], wait=False)
@@ -1087,7 +1434,9 @@ def passes(cfg, st, con, streams, week, client, yes, wait, budget):
                 return "waiting"
             collect(cfg, box["client"], wait=True)
             continue
-        jneed, judged, jwait = judge_requests(cfg, st, con, streams, candidates(st, screened))
+        if signals is None:
+            signals = week_signals(cfg, st, con, streams, week)
+        jneed, judged, jwait = judge_requests(cfg, st, con, streams, candidates(st, screened, signals))
         fneed, checked, fwait = fact_requests(cfg, st, con, streams, claims_from(st, screened))
         stop = send([("judge", jneed, estimate(st, jneed, 2000)),
                      ("fact", fneed, estimate(st, fneed, 2500, extra_in=20000,
@@ -1109,8 +1458,14 @@ def write_week(cfg, st, con, streams, week, judged, checked, screened, client, y
     box = {"client": client}
     send = sender(cfg, st, week, box, yes, budget)
     clips = [c for c in (clip_from(st, *x, con=con) for x in judged) if c]
-    clips.sort(key=lambda c: (-c["severity"], {"high": 0, "medium": 1, "low": 2}[c["confidence"]], c["date"], c["start"]))
-    clips = clips[: st["max_clips"]]
+    # severity plus the outside-signal boost (VERSION 10): drama that drew reaction ranks above an equal quiet moment
+    clips.sort(key=lambda c: (-c["rank"], -c["severity"], {"high": 0, "medium": 1, "low": 2}[c["confidence"]],
+                              c["date"], c["start"]))
+    same = []
+    for c in clips:                          # two candidates that ended on the same segment: keep the stronger
+        if not any(k["video_id"] == c["video_id"] and abs(k["start"] - c["start"]) < 30 for k in same):
+            same.append(c)
+    clips = same[: st["max_clips"]]
     while True:                              # pass 4: flag hateful or abusive chat next to each chosen clip
         if box["client"] is not None:
             collect(cfg, box["client"], wait=False)
@@ -1131,26 +1486,31 @@ def write_week(cfg, st, con, streams, week, judged, checked, screened, client, y
     facts = unique_ids([f for f in (fact_from(*x) for x in checked) if f], "fact")
     order = {"false": 0, "misleading": 1, "unsupported": 2, "mostly_accurate": 3, "accurate": 4}
     facts.sort(key=lambda f: (order[f["verdict"]], f["date"], f["t"]))
+    wrong = wrong_cards(st, con, streams, facts, now)
     out = {"week": week, "week_end": (dt.date.fromisoformat(week) + dt.timedelta(days=6)).isoformat(),
            "generated_at": (now or dt.datetime.now()).isoformat(timespec="seconds"), "model": st["model"],
            "streams": [{"video_id": v["id"], "title": v["title"], "date": v["upload_date"]} for v in streams],
-           "fingerprint": fingerprint(con, streams), "candidates_judged": len(judged), "clips": clips,
+           "fingerprint": fingerprint(con, streams), "candidates_judged": len(judged), "clips": clips, "wrong": wrong,
            "fact_checks": facts, "fact_summary": summarise(facts), "version": VERSION,
            "diagnostics": diagnostics(st, screened, judged, checked),
            "method": "Claude read every transcript line of the week's streams, flagged moments where Hasan himself "
-                     "may have said something egregious, then re-judged the strongest with 20 minutes of context and "
+                     "may have said something a critic would find notable, then re-judged the strongest with 20 minutes of context and "
                      "the chat at the time, against a fixed rubric (own words only; readings, condemnations and "
                      "mainstream criticism excluded), choosing each segment's length. The same first pass listed the "
                      "factual claims he stated as fact; each was checked with web search as of the "
                      "day he said them. Verdicts assess accuracy only: nobody can tell from a transcript whether he "
-                     "believed a claim. Chat next to each clip was read by Claude, which flagged slurs, "
+                     "believed a claim. Each false or misleading claim of some importance is shown as a clip "
+                     "(Wrong on camera): the stream from a few seconds before his words to the end of the line. "
+                     "Moments that drew an r/LivestreamFail post or a spike of pushback in his chat rank higher. "
+                     "Chat next to each clip was read by Claude, which flagged slurs, "
                      "hate, threats and harassment for highlighting."}
     d = reels_dir(cfg)
     d.mkdir(parents=True, exist_ok=True)
     tmp = d / f"{week}.json.tmp"
     tmp.write_text(json.dumps(out, ensure_ascii=False, indent=1))
     tmp.replace(d / f"{week}.json")
-    print(f"week {week}: wrote {len(clips)} clip(s) from {len(judged)} judged, {len(facts)} fact-check(s) -> "
+    print(f"week {week}: wrote {len(clips)} clip(s) from {len(judged)} judged, {len(wrong)} wrong on camera, "
+          f"{len(facts)} fact-check(s) -> "
           f"{d / (week + '.json')}")
     return "written"
 
