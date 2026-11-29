@@ -793,6 +793,11 @@ class Guard:
             elif e is not None:
                 e["state"] = "done"
                 e["outcome"] = f"fine again at {runlog.iso(self.now)[:16].replace('T', ' ')}: {c['text']}"
+        if checks is None and not any(c["key"] == "upkeep" for c in self.checks):
+            keys = {f"upkeep:{c['key']}" for c in self.checks}
+            for e in self.entries:                  # a check this machine no longer runs: nothing to wait for
+                if e.get("upkeep") and e["state"] != "done" and e["job"] not in keys:
+                    e["state"], e["outcome"] = "done", "no longer checked on this machine"
 
     # -- one pass
     def watch(self, tasks: dict, events: list, boot: float) -> dict:
