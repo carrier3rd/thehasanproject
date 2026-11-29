@@ -1537,14 +1537,18 @@ def evidence(r: dict, summary: dict, day_topics: dict, live: dict, sid: str) -> 
     """What a blindspot card shows: Reddit volume (comments first where they exist), his minutes, the mention check,
     his chat, and what he covered instead on the days it peaked."""
     rd = r["reddit"]
-    peaks = sorted(rd["per_day"], key=lambda d: (-(rd["comments_per_day"].get(d, 0) + 50 * rd["per_day"][d]), d))[:3]
+    # its biggest days by posts about it (the measure the peak uses), and the span of those posts: not the whole
+    # compared window, which runs from the first to the last day any subreddit used a keyword
+    peaks = sorted(rd["per_day"], key=lambda d: (-rd["per_day"][d], -rd["comments_per_day"].get(d, 0), d))[:3]
+    active = sorted(rd["per_day"]) or [r["from"], r["to"]]
     inst: Counter = Counter()
     for d in peaks:
         for k, m in day_topics.get(d, {}).items():
             if k[0] != sid:
                 inst[k] += m
     lines = r.get("lines") or {}
-    return {"status": r["status"], "from": r["from"], "to": r["to"], "days": r["days"], "comments_from": r["comments_from"],
+    return {"status": r["status"], "from": active[0], "to": active[-1], "days": len(rd["per_day"]),
+            "compared_days": r["days"], "comments_from": r["comments_from"],
             "posts": rd["distinct"], "posts_raw": rd["raw"], "matched": r["raw"]["raw"], "comments": rd["comments"],
             "by_sub": rd["by_sub"], "comments_by_sub": rd["comments_period"]["comments_by_sub"],
             "posts_period": rd["posts_period"], "comments_period": rd["comments_period"],

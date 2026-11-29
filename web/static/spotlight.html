@@ -240,7 +240,8 @@ async function showDetail(sid) {
 // Why it is (or nearly is) a blindspot: the checked numbers, the mention check, his chat, what he did instead, a timeline
 function blindSection(d, redditDays, live) {
   const e = d.evidence, rows = [];
-  const days = daysBetween(e.from, e.to);
+  const pad = (x, n) => { const y = new Date(x + 'T12:00:00'); y.setDate(y.getDate() + n); return isoDay(y); };
+  const days = daysBetween(pad(e.from, -3), pad(e.to, 3));
   if (d.badge === 'late') rows.push(el('p', {}, el('b', { text: lateLabel(e) + '.' })));
   rows.push(el('p', { text: blindSummary(e) }));
   const cp = e.comments_period || {}, pp = e.posts_period || {};
