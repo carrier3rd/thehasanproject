@@ -685,7 +685,7 @@ def candidates(st, screened, signals: list[dict] | None = None) -> list[dict]:
             if n >= cap or any(near(s, m) for m in kept + extra):
                 continue
             n += 1
-            same = [x for x in signals if near(x, {"vid": s["vid"], "start": s["t"], "end": s["t"] + 60})]
+            same = [x for x in signals if x is s or near(x, {"vid": s["vid"], "start": s["t"], "end": s["t"] + 60})]
             extra.append({"vid": s["vid"], "start": s["t"], "end": s["t"] + 60, "stance": "unclear",
                           "category": "other", "severity": 0, "quote": "", "why": "", "signals": same,
                           "rank": rank + signal_boost(same)})
@@ -705,9 +705,16 @@ _REDDIT_USER = re.compile(r"/?\bu/[\w-]+", re.I)
 
 
 def near(s: dict, m: dict) -> bool:
-    """A signal at s['t'] belongs to a moment when it falls from 5 minutes before the moment to 5 minutes after it
-    (an LSF title match points at a 3-minute stretch; a pushback minute comes just after what drew it)."""
-    return s["vid"] == m["vid"] and m["start"] - 300 <= s["t"] <= m.get("end", m["start"]) + 300
+    """Whether a signal belongs to a moment. An LSF title match points at the 3-minute stretch from s['t']: it must
+    overlap the moment, give or take a minute. A pushback minute comes just after what drew it: from a minute before
+    the moment to 5 minutes after it. (Until 2026-11-29 both used 5 minutes either side, which tied posts to
+    neighbouring moments they were not about.)"""
+    if s["vid"] != m["vid"]:
+        return False
+    end = m.get("end", m["start"])
+    if s["kind"] == "lsf":
+        return s["t"] + 180 >= m["start"] - 60 and s["t"] <= end + 60
+    return m["start"] - 60 <= s["t"] <= end + 300
 
 
 def signal_boost(sigs: list[dict]) -> float:

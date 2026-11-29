@@ -231,7 +231,7 @@ function signalsNote(sigs) {
   if (!sigs || !sigs.length) return [];
   const pct = x => `${Math.round(x * 100)}%`;
   return [el('h3', { text: 'Reaction at the time' }), el('ul', { class: 'cnum' }, ...sigs.map(s => s.kind === 'lsf'
-    ? el('li', {}, document.createTextNode('r/LivestreamFail: '),
+    ? el('li', {}, document.createTextNode(`An r/LivestreamFail post about this stretch (matched by ${s.how.replace(/^title words/, 'the words')}): `),
         safeUrl(s.permalink) ? el('a', { href: s.permalink, target: '_blank', rel: 'noopener noreferrer nofollow', text: `“${s.title}”` }) : `“${s.title}”`,
         document.createTextNode(` · ${s.comments.toLocaleString()} comments`))
     : el('li', { text: `Chat at ${fmtTime(s.t)}: ${s.pushback} of ${s.msgs} messages pushed back (${pct(s.share)}; ${pct(s.base)} is usual for the stream)` })))];

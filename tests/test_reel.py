@@ -556,3 +556,13 @@ def test_lowfill_builds_never_ask_the_new_judge(sub_project, monkeypatch):
     assert reel.build(cfg, WEEK, yes=True) == "written"
     out = json.loads((root / "reels" / f"{WEEK}.json").read_text())
     assert len(out["clips"]) == 1 and out["version"] == reel.VERSION
+
+
+def test_signals_only_tie_to_the_moment_they_point_at():
+    m = {"vid": "v1", "start": 5326.0, "end": 5400.0}
+    lsf = lambda t: {"kind": "lsf", "vid": "v1", "t": t}
+    chat = lambda t: {"kind": "chat", "vid": "v1", "t": t}
+    assert reel.near(lsf(5200.0), m) and reel.near(lsf(5440.0), m)          # its 3-minute stretch overlaps
+    assert not reel.near(lsf(5651.0), m) and not reel.near(lsf(5000.0), m)  # a post about a neighbouring moment
+    assert reel.near(chat(5640.0), m) and not reel.near(chat(5200.0), m)    # chat reacts after, not before
+    assert not reel.near({**lsf(5340.0), "vid": "v2"}, m)
