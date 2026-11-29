@@ -187,6 +187,14 @@ body.notes .note { display: block }
   .card { padding: 16px }
   .card h2 { font-size: 19px }
 }
+/* Phones (owner, Nov 29 2026: "too much info for a casual viewer"): long lists show their first few items with a
+   "Show all" button, the side panels go below the feed, and the extras (hours chart, topic search) are left out. */
+.clamped { display: none !important }
+.showall { display: block; margin: 4px 0 8px }
+@media (max-width: 640px) {
+  .rail { order: 1 }
+  .rail .hourspanel, #topics, .latest .small, .latest .lede { display: none }
+}
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important } }
 </style>
 
@@ -257,7 +265,7 @@ body.notes .note { display: block }
         </div>
       </section>
 
-      <section class="panel handmade" data-week="2026-11-15" aria-labelledby="h-h">
+      <section class="panel handmade hourspanel" data-week="2026-11-15" aria-labelledby="h-h">
         <h3 id="h-h">Where the hours went</h3>
         <div class="hours" id="hours"></div>
         <p class="small">Hours are estimates from the transcripts.</p>
@@ -624,6 +632,35 @@ async function loadBlind() {
   placeBlind();
 }
 
+// On phones each long list shows its first few items and a "Show all" button under it. It watches the list, so every
+// redraw (new data, a chip filter) is shortened again unless the reader already opened that list.
+const PHONE = window.matchMedia('(max-width: 640px)');
+function shorten(sel, n, what) {
+  const box = $(sel); if (!box) return null;
+  const btn = el('button', { type: 'button', class: 'linkish showall' });
+  box.after(btn);
+  let open = false;
+  const apply = () => {
+    const kids = [...box.children];
+    const cut = PHONE.matches && !open;
+    kids.forEach((k, i) => k.classList.toggle('clamped', cut && i >= n));
+    btn.hidden = !(cut && kids.length > n);
+    btn.textContent = `Show all ${kids.length} ${what}`;
+  };
+  btn.addEventListener('click', () => { open = true; apply(); });
+  new MutationObserver(apply).observe(box, { childList: true });
+  PHONE.addEventListener('change', apply);
+  apply();
+  return () => { open = true; apply(); };
+}
+const OPENERS = [shorten('#segs', 4, 'moments'), shorten('#checks-nov25', 2, 'false or misleading claims'),
+                 shorten('#feed', 4, 'cards')].filter(Boolean);
+// a link to one card (#id) opens the list it is in
+function openForHash() {
+  const t = location.hash && document.getElementById(location.hash.slice(1));
+  if (t && t.closest('.clamped')) OPENERS.forEach(f => f());
+}
+
 drawSegs(LATEST, SEGS); drawChips(); drawFeed(); drawHours();
 $('#checks-nov25').replaceChildren(...CHECKS_NOV25.map(card));
 (async () => {
@@ -633,10 +670,10 @@ $('#checks-nov25').replaceChildren(...CHECKS_NOV25.map(card));
   try { await loadChecks(day); } catch (e) { /* the hand-made fallback stays */ }
   try { await loadWeek(); } catch (e) { /* the hand-made fallback stays */ }
   try { await loadBlind(); } catch (e) { /* the placeholder card stays */ }
-  if (location.hash) { const t = document.getElementById(location.hash.slice(1)); if (t) t.scrollIntoView(); }
+  if (location.hash) { openForHash(); const t = document.getElementById(location.hash.slice(1)); if (t) t.scrollIntoView(); }
 })();
 try { const a = localStorage.getItem('mock-q2-2026-11-21'); if (a) answer(a); } catch (e) {}
-if (location.hash) { const t = document.getElementById(location.hash.slice(1)); if (t) t.scrollIntoView(); }
+if (location.hash) { openForHash(); const t = document.getElementById(location.hash.slice(1)); if (t) t.scrollIntoView(); }
 </script>
 
 </body></html>
