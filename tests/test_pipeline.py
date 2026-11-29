@@ -590,3 +590,89 @@ def test_build_db_reloads_turns_but_not_chat_when_the_filter_changes(project, tm
     assert [r[0] for r in con.execute("SELECT id FROM chat ORDER BY id")] == chat_ids     # chat not reloaded
     fts = lambda q: con.execute("SELECT COUNT(*) FROM turns_fts WHERE turns_fts MATCH ?", (q,)).fetchone()[0]
     assert fts("glacier") == 0 and fts("glaciers") == 2          # search index follows the filtered turns
+
+
+# ---------- offload_audio.py: audio moved to Google Drive ----------
+
+def _offload_project(tmp_path, now):
+    """One finished old VOD (vOLD), one recent (vNEW), one without a transcript (vPEND); a fake rclone 'Drive' folder."""
+    import sqlite3
+    cfg = {"_root": str(tmp_path), "audio_format": "opus", "whisper_model": "large-v3",
+           "paths": {k: str(tmp_path / k) for k in ("audio", "transcripts", "muted", "logs")} | {"archive_db": str(tmp_path / "a.db")}}
+    for k in ("audio", "transcripts", "muted", "logs", "drive"):
+        (tmp_path / k).mkdir()
+    con = sqlite3.connect(tmp_path / "a.db")
+    con.execute("CREATE TABLE videos(id TEXT PRIMARY KEY, transcript_hash TEXT)")
+    con.execute("CREATE TABLE chat_anchors(video_id TEXT)")
+    for vid, age_days, done in (("vOLD", 30, True), ("vNEW", 2, True), ("vPEND", 30, False)):
+        (tmp_path / "audio" / f"{vid}.opus").write_bytes(vid.encode() * 1000)
+        (tmp_path / "audio" / f"{vid}.info.json").write_text(json.dumps({"timestamp": now - age_days * 86400, "duration": 3600}))
+        (tmp_path / "audio" / f"{vid}.meta.json").write_text("{}")
+        (tmp_path / "muted" / f"{vid}.json").write_text("[]")
+        if done:
+            (tmp_path / "transcripts" / f"{vid}.json").write_text(json.dumps({"model": "large-v3", "segments": [{"text": "x"}]}))
+            con.execute("INSERT INTO videos VALUES(?, 'h')", (vid,))
+            con.execute("INSERT INTO chat_anchors VALUES(?)", (vid,))
+    con.commit()
+    con.close()
+    return cfg
+
+
+def _fake_rclone(drive, corrupt=False):
+    """Stands in for rclone copyto / lsjson / check against a local folder."""
+    import hashlib
+
+    def run(cfg, *args, timeout=0):
+        out, rc = "", 0
+        if args[0] == "copyto":
+            src, dst = Path(args[1]), args[2]
+            if dst.startswith("fake:"):
+                (drive / dst.split("/")[-1]).write_bytes(src.read_bytes()[:-1] if corrupt else src.read_bytes())
+            else:
+                Path(dst).write_bytes((drive / src.name).read_bytes())
+        elif args[0] == "lsjson":
+            f = drive / args[-1].split("/")[-1]
+            rc = 0 if f.exists() else 3
+            out = json.dumps([{"Name": f.name, "Size": f.stat().st_size,
+                               "Hashes": {"md5": hashlib.md5(f.read_bytes()).hexdigest()}}]) if f.exists() else ""
+        elif args[0] == "check":
+            name = args[args.index("--include") + 1]
+            rc = 0 if (drive / name).read_bytes() == (Path(args[1]) / name).read_bytes() else 1
+        return subprocess.CompletedProcess(args, rc, out, "")
+    return run
+
+
+def test_offload_moves_only_finished_old_audio_and_download_still_counts_it(tmp_path, monkeypatch):
+    import common
+    import offload_audio as oa
+    now = time.time()
+    cfg = _offload_project(tmp_path, now)
+    drive = tmp_path / "drive"
+    monkeypatch.setattr(oa, "rclone", _fake_rclone(drive))
+    go, stay = oa.survey(cfg, now)
+    assert [p.stem for p in go] == ["vOLD"]
+    assert {p.stem: why.split(" (")[0].split(" ago")[0][:14] for p, why in stay} == {"vNEW": "stream ended 2", "vPEND": "no transcript "}
+    (tmp_path / "audio" / "vOLD.mp4.part").write_text("x")                 # a download in progress is never moved
+    assert oa.survey(cfg, now)[0] == []
+    (tmp_path / "audio" / "vOLD.mp4.part").unlink()
+    audio = tmp_path / "audio" / "vOLD.opus"
+    data = audio.read_bytes()
+    assert oa.move_one(cfg, audio, "fake:audio") is None
+    assert not audio.exists() and (drive / "vOLD.opus").read_bytes() == data
+    assert (tmp_path / "audio" / "vOLD.info.json").exists()                # the small files stay
+    row = oa.read_manifest(cfg)[-1]
+    assert row["action"] == "moved" and row["size"] == len(data) and row["sha256"] == oa.hashes(drive / "vOLD.opus")[1]
+    assert common.offloaded_audio(cfg) == {"vOLD"}                         # download.py adds these to what it holds
+    assert oa.restore_one(cfg, "vOLD", "fake:audio") is None
+    assert audio.read_bytes() == data and common.offloaded_audio(cfg) == set()
+
+
+def test_offload_keeps_the_local_file_when_drive_copy_differs(tmp_path, monkeypatch):
+    import common
+    import offload_audio as oa
+    now = time.time()
+    cfg = _offload_project(tmp_path, now)
+    monkeypatch.setattr(oa, "rclone", _fake_rclone(tmp_path / "drive", corrupt=True))
+    audio = tmp_path / "audio" / "vOLD.opus"
+    assert "size on Drive" in oa.move_one(cfg, audio, "fake:audio")
+    assert audio.exists() and common.offloaded_audio(cfg) == set() and oa.read_manifest(cfg) == []

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import bisect
 import csv
+import json
 try:
     import fcntl
 except ImportError:  # Windows: msvcrt locks one byte of the file instead
@@ -139,6 +140,27 @@ def P(cfg: dict, key: str) -> Path:
     """Resolve a configured path (paths.<key>) against the config's directory."""
     p = Path(cfg["paths"][key])
     return p if p.is_absolute() else Path(cfg["_root"]) / p
+
+
+def drive_manifest(cfg: dict) -> Path:
+    """logs/drive-moved.jsonl: one line per audio file moved to Google Drive or brought back (offload_audio.py)."""
+    return P(cfg, "logs") / "drive-moved.jsonl"
+
+
+def offloaded_audio(cfg: dict) -> set[str]:
+    """VOD ids whose audio is on Google Drive instead of in data/audio: still held, so download.py must not fetch
+    them again (Twitch deletes VODs after about 60 days; most could not be fetched anyway). The last line per id wins."""
+    state = {}
+    try:
+        for line in drive_manifest(cfg).read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+                state[row["id"]] = row["action"]
+            except (ValueError, KeyError, TypeError):
+                continue
+    except OSError:
+        return set()
+    return {vid for vid, action in state.items() if action == "moved"}
 
 
 def try_lock(f) -> bool:

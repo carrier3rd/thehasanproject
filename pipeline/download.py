@@ -8,7 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from common import P, get_logger, load_config, log_failure, make_dirs, read_tsv, write_tsv
+from common import P, get_logger, load_config, log_failure, make_dirs, offloaded_audio, read_tsv, write_tsv
 
 log = get_logger("download")
 
@@ -189,6 +189,7 @@ def main():
     fmt = cfg["audio_format"]
     # an audio file with yt-dlp leftovers next to it is a conversion that stopped part way: fetch it again
     have = {p.stem for p in audio.glob(f"*.{fmt}") if not leftovers(audio, p.stem, fmt)}
+    have |= offloaded_audio(cfg)   # audio moved to Google Drive (offload_audio.py) is held, not missing
     todo, twins = plan(rows, cfg, have)
     if a.only:
         wanted = [x for part in a.only for x in part.split(",") if x]
