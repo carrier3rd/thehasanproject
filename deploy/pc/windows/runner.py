@@ -524,18 +524,28 @@ def main() -> None:
         else f"windows runner start (pid {os.getpid()}), no stop time")
     for target, args in ((watchdog, (until,)), (thermostat, ()), (status_loop, ())):
         threading.Thread(target=target, args=args, daemon=True).start()
+    crashed = None
     try:
         if a.only != "older" and not stop.is_set():
             backfill()
         if a.only != "backfill" and not stop.is_set():
             older()
+    except Exception as e:   # noqa: BLE001 - a crash must be logged, not end the run as "all queues finished"
+        import traceback
+        crashed = f"{type(e).__name__}: {e}"
+        for f in ("pc-backfill.log", "night-runner.log"):
+            log(f, "CRASHED: " + crashed)
+        with open(LOGS / "night-runner.log", "a", encoding="utf-8") as fh:
+            fh.write(traceback.format_exc())
+        raise   # nonzero exit, so Task Scheduler and the watchdog see a failed run
     finally:
         stopped = stop.is_set()
         stop.set()
         for leftover in (OLDER / "audio").glob("*.part.*") if (OLDER / "audio").exists() else []:
             leftover.unlink(missing_ok=True)
         state.update(job="idle")
-        msg = "stopped: transcription is off until the next run" if stopped else "all queues finished"
+        msg = (f"crashed ({crashed}); see logs/night-runner.log" if crashed
+               else "stopped: transcription is off until the next run" if stopped else "all queues finished")
         for f in ("pc-status.txt", "older-status.txt"):
             (LOGS / f).write_text(msg + "\n", encoding="utf-8")
         STOP_FILE.unlink(missing_ok=True)
