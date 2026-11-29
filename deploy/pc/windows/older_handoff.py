@@ -264,11 +264,46 @@ def send(yt: str, recs: dict | None = None, state: dict | None = None, dry_run: 
     return status
 
 
+class Busy(Exception):
+    pass
+
+
+class lock:
+    """One handoff at a time on this PC (the runner's catch-up and a run by hand would otherwise share folders)."""
+    def __enter__(self):
+        OLDER.mkdir(parents=True, exist_ok=True)
+        self.f = open(OLDER / "handoff.lock", "a")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                self.f.seek(0)
+                msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            self.f.close()
+            raise Busy("another older handoff is running")
+        return self
+
+    def __exit__(self, *exc):
+        self.f.close()          # closing the file releases the lock
+        return False
+
+
 def finished() -> list[str]:
     return sorted((p.name[3:-5] for p in (OLDER / "transcripts").glob("yt_*.json")), reverse=False)
 
 
 def run_all(only: str | None = None, dry_run: bool = False, stop=None) -> dict:
+    try:
+        with lock():
+            return _run_all(only, dry_run, stop)
+    except Busy as e:
+        return {"busy": str(e)}
+
+
+def _run_all(only: str | None, dry_run: bool, stop) -> dict:
     state = load_json(STATE, {})
     recs = sync_records()
     todo = [y for y in finished() if (not only or y == only) and (y not in state or only)]

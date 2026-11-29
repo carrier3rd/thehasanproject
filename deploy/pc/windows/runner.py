@@ -347,10 +347,7 @@ def handoff(y: str | None = None) -> None:
     and streams the hub has from Twitch). CPU and network only; a failure is logged and retried on the next call."""
     try:
         import older_handoff
-        if y:
-            r = older_handoff.send(y)
-        else:
-            r = older_handoff.run_all(stop=stop)
+        r = older_handoff.run_all(only=y, stop=stop)
         log("older-transcribe.log", f"hub handoff {y or 'catch-up'}: {r}")
     except Exception as e:  # noqa: BLE001
         log("older-transcribe.log", f"hub handoff {y or 'catch-up'} failed: {e!r}")
