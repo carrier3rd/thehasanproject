@@ -26,7 +26,7 @@ import reel
 from common import get_logger, load_config, make_dirs
 
 log = get_logger("older_facts")
-DEFAULTS = {"min_importance": 4, "screens_per_day": 60, "facts_per_day": 20, "cooldown_h": 2}
+DEFAULTS = {"min_importance": 4, "screens_per_day": 24, "facts_per_day": 8, "cooldown_h": 2}   # owner: tiny (11-29)
 REPORT_ID = "older-streams"
 
 

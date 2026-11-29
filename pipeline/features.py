@@ -37,7 +37,7 @@ from common import P, get_logger, load_config, make_dirs
 log = get_logger("features")
 VERSION = 1
 DEFAULTS = {
-    "topic_model": "claude-sonnet-5-5", "topics_effort": "low", "part_s": 7200, "topics_max_requests": 80,
+    "topic_model": "claude-sonnet-5-5", "topics_effort": "low", "part_s": 7200, "topics_max_requests": 80, "older_topics_max_requests": 20,
     "stories_effort": "medium", "stories_batch": 250, "stories_max_requests": 20,
     "receipts_effort": "high", "rverify_effort": "high", "receipts_max_requests": 15, "rverify_max_requests": 30,
     "receipt_min_positions": 4, "receipt_min_days": 7, "receipt_context_s": 120,
@@ -1843,7 +1843,14 @@ def run(cfg, steps: set[str] | None = None) -> dict:
         steps = steps or {"topics", "stories", "reddit", "receipts", "chatvs", "publish"}
         if "topics" in steps:
             reqs = topic_requests(st, con)
-            n, limit = ask(cfg, st, "topics", [r[:4] for r in reqs], st["topics_max_requests"])
+            # the older streams (YouTube re-uploads, 2026-11-29) only after every newer part, at their own small cap
+            older = {r[0] for r in con.execute("SELECT id FROM videos WHERE embed_type='youtube'")}
+            new = [r[:4] for r in reqs if r[4]["video_id"] not in older]
+            n, limit = ask(cfg, st, "topics", new, st["topics_max_requests"])
+            if not limit and not any(not reel.usable(reel.cache_get(cfg, "topics", r[0])) for r in new):
+                m, limit = ask(cfg, st, "topics", [r[:4] for r in reqs if r[4]["video_id"] in older],
+                               min(st["older_topics_max_requests"], st["topics_max_requests"] - n))
+                n += m
             report["topics"] = {"answered": n, "parts": len(reqs),
                                 "done": sum(1 for r in reqs if reel.usable(reel.cache_get(cfg, "topics", r[0])))}
         entries = topic_entries(cfg, st, con)

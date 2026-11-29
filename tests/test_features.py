@@ -377,3 +377,17 @@ def test_blindspot_check_confirms_mentions_and_spots_late_coverage(feat, monkeyp
     r = check()
     assert r["status"] == "rejected" and "came up on stream" in r["reason"]
     con.close()
+
+
+def test_older_streams_topics_come_last_at_their_own_cap(feat):
+    cfg, fake = feat
+    cfg["features"]["older_topics_max_requests"] = 0
+    features.run(cfg, {"topics"})
+    st = features.settings(cfg)
+    con = reel.public_db(cfg)
+    reqs = features.topic_requests(st, con)
+    done = {r[4]["video_id"]: reel.usable(reel.cache_get(cfg, "topics", r[0])) for r in reqs}
+    assert done["v1001"] and done.get("ytABCDEFGH1") is False        # the YouTube re-upload waits (cap 0)
+    cfg["features"]["older_topics_max_requests"] = 5
+    features.run(cfg, {"topics"})
+    assert all(reel.usable(reel.cache_get(cfg, "topics", r[0])) for r in features.topic_requests(st, con))
