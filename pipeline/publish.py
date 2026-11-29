@@ -60,6 +60,7 @@ CREATE TABLE chat(
   text TEXT, deleted INTEGER, kind TEXT);
 CREATE VIRTUAL TABLE chat_fts USING fts5(text, author, content='chat', content_rowid='id');
 CREATE TABLE publish_sigs(video_id TEXT PRIMARY KEY, sig TEXT);
+CREATE TABLE chat_ranges(video_id TEXT PRIMARY KEY, lo INTEGER, hi INTEGER);
 """
 PUBLIC_INDEXES = """
 CREATE INDEX idx_turns_vid ON turns(video_id, start);
@@ -77,6 +78,7 @@ EXPECTED_COLUMNS = {
     "meta": ["key", "value"],
     "chat": ["id", "video_id", "t", "author", "badges", "first_msg", "subscriber", "text", "deleted", "kind"],
     "publish_sigs": ["video_id", "sig"],
+    "chat_ranges": ["video_id", "lo", "hi"],
 }
 FORBIDDEN_COLUMNS = {"user_id", "msg_id", "room_id", "speaker_raw", "speaker_score"}
 
@@ -193,6 +195,8 @@ def publish_video(arc, pub, cfg: dict, v, allowed: set[str], ex_ids: set[str], e
                     m["terms"][tok].add(who)
     pub.executemany("INSERT INTO chat(id, video_id, t, author, badges, first_msg, subscriber, text, deleted, kind) "
                     "VALUES(?,?,?,?,?,?,?,?,?,?)", rows)
+    if rows:   # the video's lowest and highest chat id: lets the site count a common word per stream (webcore.py)
+        pub.execute("INSERT INTO chat_ranges VALUES(?,?,?)", (vid, min(r[0] for r in rows), max(r[0] for r in rows)))
     k, top = cfg["publish_min_distinct_chatters"], cfg["publish_top_terms"]
     for minute, m in minutes.items():
         terms = sorted(((term, len(users)) for term, users in m["terms"].items()
@@ -215,7 +219,7 @@ def unpublish_video(pub, vid: str) -> None:
                 "SELECT 'delete', id, text, speaker FROM turns WHERE video_id=?", (vid,))
     pub.execute("INSERT INTO chat_fts(chat_fts, rowid, text, author) "
                 "SELECT 'delete', id, text, author FROM chat WHERE video_id=?", (vid,))
-    for table in ("turns", "chat", "muted", "chat_minutes", "publish_sigs"):
+    for table in ("turns", "chat", "muted", "chat_minutes", "publish_sigs", "chat_ranges"):
         pub.execute(f"DELETE FROM {table} WHERE video_id=?", (vid,))
     pub.execute("DELETE FROM videos WHERE id=?", (vid,))
 
