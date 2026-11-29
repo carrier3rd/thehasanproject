@@ -537,9 +537,9 @@ def publish(cfg: dict, arc, dest: Path, key: bytes, force_full: str | None = Non
                 log.error("PUBLISH FAILED: %s", p)
             return 1
         pub.execute("COMMIT")
+        wal_mb = sidecars(dest)[0].stat().st_size / 1e6 if sidecars(dest)[0].exists() else 0.0   # the extra disk used
     finally:
         pub.close()
-    wal_mb = sidecars(dest)[0].stat().st_size / 1e6 if sidecars(dest)[0].exists() else 0.0
     if not checkpoint(dest):
         log.warning("public.db's write-ahead log is still in use by a reader; the next publish empties it")
     new = [v for v in changed if v not in last["sigs"]]
