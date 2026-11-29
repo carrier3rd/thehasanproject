@@ -7,8 +7,11 @@ the laptop's downloads and live chat and pushed public.db back); that evening ev
   - transcription (deploy/pc/windows/runner.py) reads and writes this folder instead of the laptop's.
 The laptop keeps its copy of the data as it was on Nov 26 and runs nothing for the archive.
 
-  python win/hub.py run [--force]   download new streams, then rebuild and publish when something new arrived
+  python win/hub.py run [--force]   download new streams, then build and publish when something new arrived: only
+                                    the videos that changed (pipeline/publish.py), or everything when the opt-out
+                                    list, a publish setting or the publish code changed
                                     (first, once a week, the safe yt-dlp update: win/ytdlp_update.py)
+  python win/hub.py publish-full    the nightly safety net: public.db rebuilt from scratch and swapped in
   python win/hub.py features        the nightly features job (Spotlight, Chat vs Hasan, Receipts, quiz)
   python win/hub.py reel            fact-checks + reel for the week in progress, so every new stream is screened and
                                     fact-checked soon after it is published, the newest day first (level 3.5)
@@ -22,8 +25,9 @@ Every command but update is a run in the job ledger (win/runlog.py) with a time 
 watchdog (win/runguard.py) finds runs that were cut and resumes them. See win/half-runs.md.
 
 The site reads public.db, index/ and features/ from this folder: a fresh read-only connection per request, and the
-search index reloads itself when its files change, so a publish needs no restart (common.replace_file waits out the
-moment a request has public.db open; Windows refuses to replace an open file).
+search index reloads itself when its files change, so a publish needs no restart. An hourly publish changes public.db
+in place in one transaction (WAL mode: readers keep the previous publish until the commit); the nightly full rebuild
+replaces the file, waiting for a moment when no reader has it open (Windows refuses to replace an open file).
 """
 import argparse
 import contextlib
@@ -78,7 +82,7 @@ def save_state(st: dict) -> None:
 # Each hub command's job name in the run ledger and its time budget in minutes: 20 minutes under the task's time limit
 # in win/tasks.ps1 (tests/test_runguard.py checks), so a long run stops itself between steps, and an Arctic Shift pull
 # between pages, instead of being killed by Task Scheduler part-way through a file (2026-11-28, win/half-runs.md).
-RUNGUARD = {"run": ("hub-publish", 160), "features": ("hub-features", 340), "reel": ("hub-reel", 340),
+RUNGUARD = {"run": ("hub-publish", 160), "publish-full": ("hub-publish-full", 160), "features": ("hub-features", 340), "reel": ("hub-reel", 340),
             "reel-backfill": ("hub-reel-backfill", 460), "chatflags": ("hub-chatflags", 340),
             "reddit": ("hub-reddit", 340)}
 RUN = None                      # this run in the ledger (runlog.Run), set by main()
@@ -122,6 +126,27 @@ def signature() -> str:
     # chat added later to an older stream (older_intake.py chat bundles): its .sync.json arrives with the chat
     for f in sorted((ROOT / "data" / "chat").glob("*.sync.json")):
         h.update(f"{f.name} {f.stat().st_size}\n".encode())
+    h.update(publish_inputs().encode())
+    return h.hexdigest()
+
+
+def publish_inputs() -> str:
+    """The files that change what EVERY video publishes: the opt-out list, the settings (public, private, this
+    machine's) and publish.py itself. A change to any of them makes the next hourly run publish, and publish.py then
+    decides by itself whether that has to be a full rebuild (2026-11-29: an opt-out used to wait for the next stream)."""
+    h = hashlib.sha256()
+    try:
+        sys.path.insert(0, str(ROOT / "pipeline"))
+        from common import cfg_file, load_config
+        cfg = load_config()
+        files = [cfg_file(cfg, "optout_file"), ROOT / "config.yaml", ROOT / "config.local.yaml",
+                 ROOT / "pipeline" / "publish.py"]
+        if cfg.get("_private"):
+            files.append(Path(cfg["_private"]) / "config.yaml")
+        for f in files:
+            h.update(f"{f.name} ".encode() + (f.read_bytes().replace(b"\r\n", b"\n") if f.is_file() else b"-"))
+    except Exception as e:  # noqa: BLE001
+        say(f"!!! publish inputs: {e}")
     return h.hexdigest()
 
 
@@ -259,6 +284,17 @@ def reddit() -> int:
     return 0 if step("pipeline/reddit_pull.py") else 1
 
 
+def publish_full() -> int:
+    """The nightly safety net: public.db built from scratch from archive.db and swapped in, so anything an hourly
+    incremental publish could ever have missed is gone within a day. publish.py holds one lock for both kinds, so
+    this and an hourly publish wait for each other."""
+    with make_room("publish", "the nightly full rebuild of public.db"):
+        ok = step("pipeline/publish.py", "--full")
+        if ok:
+            step("pipeline/embed.py")     # embeds only videos whose public turns changed: normally none
+    return 0 if ok else 1
+
+
 def git(*args: str) -> str:
     r = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, timeout=300)
     if r.returncode != 0:
@@ -385,7 +421,8 @@ def run(force: bool) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["run", "features", "reel", "reel-backfill", "chatflags", "reddit", "update"])
+    ap.add_argument("cmd", choices=["run", "publish-full", "features", "reel", "reel-backfill", "chatflags", "reddit",
+                                    "update"])
     ap.add_argument("--force", action="store_true", help="rebuild and publish even if no files changed")
     a = ap.parse_args()
     if a.cmd == "update":                   # every 10 minutes: only speaks when something changed
@@ -406,7 +443,7 @@ def main() -> int:
         RUN = r.start()
     try:
         rc = {"features": features, "reel": reel, "reel-backfill": reel_backfill, "chatflags": chatflags, "reddit": reddit,
-              "update": update}.get(a.cmd, lambda: run(a.force))()
+              "publish-full": publish_full, "update": update}.get(a.cmd, lambda: run(a.force))()
     except Exception as e:
         say(f"!!! {e}")
         rc = 1

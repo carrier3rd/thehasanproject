@@ -16,8 +16,9 @@ semantic search, and a synced watch page.
   `hasan-hub` clone on the PC (`~\projects\hasan-hub`).
   - Always-on programs (`win/daemons.ps1`, each under `win/keep_running.py`): the public site (`web.app`) behind the
     Cloudflare tunnel for thehasanproject.org, the live chat logger and the admin app.
-  - `win/hub.py run`, hourly: downloads, then rebuild and publish when something new arrived, then the daily backup.
-    `win/hub.py features`, nightly.
+  - `win/hub.py run`, hourly: downloads, then build and publish when something new arrived (only the videos that
+    changed; see "Incremental publish" in `NOTES.md`), then the daily backup. `win/hub.py publish-full`, daily
+    07:20: `public.db` rebuilt from scratch. `win/hub.py features`, nightly.
   - Transcription on the PC's GPU (`deploy/pc/windows/runner.py`, installed in `~/vod-archive`), lowest priority.
   - There is no auto-update: after pushing to `main`, `git pull` in the hub clone (and copy runner.py to
     `~/vod-archive/win/` if it changed). Run `python -m pytest` first.
@@ -39,7 +40,10 @@ semantic search, and a synced watch page.
 
 ## Rules that must hold
 - `public.db` never contains user_ids, msg_ids, opted-out users or deleted text (unless `publish_deleted_text`).
-  `publish.py`'s check fails the publish otherwise.
+  `publish.py`'s check fails the publish otherwise. A change to the opt-out list, a publish setting or
+  `publish.py` itself always rebuilds every video; never add a way around that.
+- `public.db` is in WAL mode and is changed in place: open it read-only (`mode=ro`), never with `immutable=1`,
+  and never copy it without its `-wal` file.
 - The public app never reads `archive/`, `data/`, `voices/`, `voiceprints/` or `.env`.
 - The admin app stays on `127.0.0.1`.
 - Audio only: never download or rehost video.

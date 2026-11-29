@@ -14,8 +14,11 @@ $Py = "$Hub\.venv\Scripts\python.exe"
 
 # name, arguments after python, trigger, priority, time limit (hours)
 $Jobs = @(
-  # downloads, then rebuild + publish when something new arrived, then the daily backup
+  # downloads, then build + publish the videos that changed when something new arrived, then the daily backup
   @("VOD hub publish",  @("win\hub.py", "run"),             (Every-Minutes 60 45), 4, 3),
+  # the safety net for the incremental publish: public.db rebuilt from scratch and swapped in. 07:20: after the
+  # 01:00-07:00 night jobs, long before a stream starts, and between two hourly publishes (they share one lock)
+  @("VOD publish full", @("win\hub.py", "publish-full"),    (New-ScheduledTaskTrigger -Daily -At 07:20), 6, 3),
   # Spotlight, Chat vs Hasan, Receipts, quiz (claude -p on the subscription)
   @("VOD features",     @("win\hub.py", "features"),        (New-ScheduledTaskTrigger -Daily -At 02:30), 6, 6),
   # fact-checks + reel: the current day's VOD, then the rest of the week in progress, level 3.5 (claude -p on the subscription; cached, so a quiet hour sends

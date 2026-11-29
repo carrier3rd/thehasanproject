@@ -75,9 +75,18 @@ RESULTS = {0: "finished OK", 267014: "ended by Task Scheduler: its time limit wa
 JOBS = {
     "hub-publish": dict(
         name="VOD hub publish", tasks=["VOD hub publish"], resumable=True, auto=False, short=True,
-        how="hourly: the next run does whatever was cut. download.py continues .part files, build_db/publish rebuild "
-            "and replace public.db in one move, the backup runs when it is due. By hand: Start-ScheduledTask 'VOD hub publish'.",
+        how="hourly: the next run does whatever was cut. download.py continues .part files, build_db reloads what is "
+            "missing, publish.py changes public.db in one transaction (a cut one leaves the previous publish), the "
+            "backup runs when it is due. By hand: Start-ScheduledTask 'VOD hub publish'.",
         probes=[{"log": "{hub}/logs/hub-{date}.log", "label": "hub log (shared by the VOD jobs)"}]),
+    "hub-publish-full": dict(
+        name="VOD publish full (nightly rebuild of public.db)", tasks=["VOD publish full"], resumable=True, auto=True,
+        window=("07:00", "13:00"),
+        how="publish.py --full builds public.tmp.db from scratch and swaps it in as the last step; a cut run leaves "
+            "public.db as it was and a rerun starts over (it removes the half-built public.tmp.db). Restarted only "
+            "in the morning; later, the next night does it. By hand: Start-ScheduledTask 'VOD publish full'.",
+        probes=[{"log": "{hub}/logs/hub-{date}.log", "label": "hub log (shared by the VOD jobs)"},
+                {"newest": "{hub}/public*.db", "label": "public.db / the copy being built"}]),
     "hub-reel": dict(
         name="VOD reel (fact-checks, hourly)", tasks=["VOD reel"], resumable=True, auto=False, short=True, claude=True,
         how="hourly; every claude -p result is cached per stream window and claim, so the next run continues where it "

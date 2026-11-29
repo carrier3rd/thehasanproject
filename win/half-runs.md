@@ -93,7 +93,8 @@ restarted, and their repeated failures are folded into one entry ("seen N times"
 
 | Job (task) | Resumable? What a rerun does | Watchdog restarts it? |
 |---|---|---|
-| VOD hub publish (hourly) | Yes. download.py continues `.part` files; build/publish replace `public.db` in one move; the backup runs when it is due. | No: the next hourly run |
+| VOD hub publish (hourly) | Yes. download.py continues `.part` files; build_db reloads what is missing; publish.py changes `public.db` in one transaction (only the videos that changed), so a cut run leaves the previous publish; the backup runs when it is due. | No: the next hourly run |
+| VOD publish full (daily 07:20) | Yes. It builds `public.tmp.db` from scratch and swaps it in as its last step; a cut run leaves `public.db` as it was and a rerun starts over. It shares one lock with the hourly publish, so the two wait for each other. | Yes, between 07:00 and 13:00 only; later, the next morning |
 | VOD reel (hourly) | Yes. Every claude -p result is cached per window and claim. | No: the next hourly run |
 | VOD reel backfill (daily 11:30) | Yes, from the same cache. | Yes |
 | VOD features (daily 02:30) | Yes. It rebuilds derived feature files (not research data). | Yes |

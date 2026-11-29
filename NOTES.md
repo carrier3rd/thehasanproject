@@ -47,6 +47,42 @@ Run `python -m pytest` from the repo root (27 tests, no GPU or network needed).
 - **Shared server code** lives in `pipeline/webcore.py` and `pipeline/search.py`; `web/app.py` and `admin/app.py` are
   thin entry points. The public app opens only `public.db`.
 - **public.db connection**: one read-only connection per request instead of reopen-on-inode-change. Same effect, no state.
+- **Incremental publish (2026-11-29).** A full rebuild of public.db had grown to about 35 minutes (216 videos, 24
+  million chat messages), during which a new stream could not appear. `publish.py` now:
+  - keeps one signature per video in `public.db` (`publish_sigs`), made from the archive rows the video is
+    published from: its `videos` row, chat anchors, muted spans and every turn in full; its chat as a per-video
+    summary read from the `(video_id, t)` index (count, id and time sums and range). The summary is enough because
+    `build_db.load_chat` is the only writer of archive chat, replaces a video's messages as a whole and changes the
+    `videos` row (`chat_sig`, `processed_at`) in the same transaction. Hashing every message instead took 4.5
+    minutes per run on the server.
+  - on a normal run removes and rewrites only the videos whose signature changed (new, changed, deleted), search
+    index entries included, in ONE transaction on the live file, runs the schema and opt-out test on the result
+    and commits, or rolls back as a whole. Row ids are the archive's in both modes, and a changed video is
+    written by the same `publish_video` a full rebuild uses, so the content is the same row for row
+    (`tests/test_publish_incremental.py` compares every table and both search indexes entry by entry).
+  - does a full rebuild instead (new file, swapped in) whenever something that affects every video changed. That
+    is one `fingerprint` stored in `meta`: the opt-out list as written and as resolved to user ids and names, the
+    publish settings (`PUBLISH_SETTINGS`), `publish.py`'s own text plus the chat clock mapping, the schema. Also:
+    no usable public.db, signatures that disagree with the videos, a last full rebuild older than
+    `publish_full_max_age_days` (8), or more than `publish_full_above_share` (40%) of all chat changed at once.
+    `--full` forces one; `hub.py publish-full` runs it daily at 07:20 as the safety net.
+  - Signatures and the fingerprint are HMACs with a random key in `archive/publish.key` (private), so nothing in
+    public.db can be used to test a guess about the opt-out list or the private rows. Losing the key only forces a
+    full rebuild.
+  - **WAL mode.** In-place changes need readers to keep a consistent view: with WAL they read the previous
+    publish until the commit and never block (the site, reel.py holding the file for 35 minutes). Every reader
+    opens the file with `mode=ro`; nothing uses `immutable=1`, which would make this unsafe. The full rebuild's
+    swap empties and removes the old `-wal`/`-shm` before replacing the file and never removes a log that still
+    holds changes (`swap_in`).
+  - **Opt-out resolution without a pass over all chat.** `lower(author) IN (list)` read all 24 million messages
+    (minutes). The same answer now comes from the distinct authors in the author index (one seek each) and then
+    only those authors' messages. Every full rebuild also runs the old plain pass in the same snapshot; if the
+    two ever disagreed it logs an error, excludes what either found, and every later publish is a full rebuild.
+    The incremental opt-out test looks each excluded name up in public chat's case-insensitive author index (all
+    of public chat, not only the changed videos); the full rebuild reads every author as before.
+  - `hub.py`'s "something new" signature now includes the opt-out file, the config files and `publish.py`, so an
+    opt-out is applied by the next hourly run instead of waiting for the next stream.
+  - The search index (`embed.py`) was already incremental (a digest of each video's public turns).
 - **Opt-out matching** is deliberately wide: a listed name excludes every user_id that ever used it, and every other
   name those user_ids used. A different person who later takes an opted-out name is excluded too.
 - **`download_fragments: 4`** (new setting): yt-dlp fetches that many pieces of a VOD at once (`--concurrent-fragments`). One at a time was slow on the laptop.
@@ -216,9 +252,9 @@ Signatures were read from the wheels, not run: whisperx 3.8.6 (`whisperx.diarize
 (`use_auth_token`, no `return_embeddings`) are handled by fallbacks.
 
 ## Open questions for the user
-1. **publish.py rebuilds public.db from scratch.** That was cheap when it held transcripts only. With every chat
-   message it will take minutes and grow with the archive; an incremental publish may be needed after the backfill.
-2. **Opt-outs are applied on the next publish**, i.e. up to a day later with the nightly schedule.
+1. ~~publish.py rebuilds public.db from scratch.~~ Incremental since 2026-11-29 (see "Incremental publish" above).
+2. **Opt-outs are applied by the next hourly run** after the private repo's `optout.txt` reaches the server (pulled
+   every 10 minutes): a full rebuild, so up to about an hour and a half.
 
 ## Standing fact-check reports (not in the spec)
 - `factchecks.html` and `/api/reports` show topic-wide fact-check reports (one JSON file each, in `paths.reports`; the
