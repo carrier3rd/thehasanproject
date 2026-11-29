@@ -671,9 +671,24 @@ def create_app(cfg: dict, mode: str = "public") -> FastAPI:
                 "sections": [{"key": t, "title": t.replace("_", " ").capitalize()} for t in topics],
                 "items": items, "counts": {v: sum(1 for x in items if x["verdict"] == v) for v in REPORT_VERDICTS}}
 
+    OLDER = "older-streams"
+
+    def older_report() -> dict | None:
+        """The older streams' fact-checks (pipeline/older_facts.py writes it, a few a day), in the reports' shape."""
+        try:
+            r = json.loads((reels / "older-facts.json").read_text(encoding="utf-8")) if reels is not None else None
+        except (OSError, ValueError):
+            return None
+        if not r or not r.get("items"):
+            return None
+        r["counts"] = {v: sum(1 for x in r["items"] if x.get("verdict") == v) for v in REPORT_VERDICTS}
+        return r
+
     def load_report(rid: str) -> dict | None:
         if rid == EVERY:
             return every_stream_report()
+        if rid == OLDER:
+            return older_report()
         if reports is None or not re.fullmatch(r"[a-z0-9-]{1,60}", rid) or not (reports / f"{rid}.json").is_file():
             return None
         try:
@@ -710,6 +725,10 @@ def create_app(cfg: dict, mode: str = "public") -> FastAPI:
                                | {"checked": len(r.get("items", []))})
         out.sort(key=lambda r: r["id"])
         out.sort(key=lambda r: r["checked_on"] or "", reverse=True)
+        older = older_report()               # then the older streams' (YouTube re-uploads), after the standing ones
+        if older:
+            out.append({k: older.get(k) for k in ("id", "title", "subtitle", "checked_on", "period", "counts")}
+                       | {"checked": len(older["items"])})
         every = every_stream_report()        # every stream's fact-checks first: the page opens on them
         if every:
             out.insert(0, {k: every[k] for k in ("id", "title", "subtitle", "checked_on", "period", "counts")}

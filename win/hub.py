@@ -223,6 +223,10 @@ def reel() -> int:
     # stops by itself when the week in progress has new work, after 35 minutes, or on a usage limit)
     if ok and step("pipeline/reel.py", "lowfill", "--minutes", "35"):
         step("pipeline/report_tags.py", "run")
+    # last and lowest: the older streams' importance 4-5 claims, a few a day (it waits by itself while the week in
+    # progress or the lowfill above has work, and keeps to its daily cap; pipeline/older_facts.py)
+    if ok:
+        step("pipeline/older_facts.py", "run", "--minutes", "15")
     return 0 if ok else 1
 
 
