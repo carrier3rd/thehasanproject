@@ -135,8 +135,8 @@ def run(limit: int = 0, handoff: bool = True, only: str | None = None) -> int:
             got = oh.run_chat_all(only=only, stop=stop)
             oh.log(f"older chat: handoff {got}")
             counts.update({f"chat {k}": v for k, v in got.items()})
-            if "busy" in got:
-                rc = 1
+            if "busy" in got or got.get("error") or got.get("copy failed"):
+                rc = 1                      # the hub did not answer: unfinished, so the watchdog may resume it
         write_status(state="stopped early" if stopped else "done", stopped=stopped, counts=counts,
                      left=len(candidates()))
     except Exception as e:  # noqa: BLE001

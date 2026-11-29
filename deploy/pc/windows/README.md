@@ -48,3 +48,6 @@ night_runner.sh, run_now.sh):
    `conhost.exe --headless <project>\.venv\Scripts\python.exe <runner.py> run --until 06:00`, start in the project
    folder, no time limit, allowed on battery: "VOD night transcription" daily at 00:00, and "VOD transcription run
    now" with no trigger for daytime runs. The runner holds a lock, so a second start exits.
+   "VOD older chat": `. win\tasklib.ps1` (hub repo), then `Register-Job -Name "VOD older chat" -Argv @("<project>\.venv\Scripts\python.exe",
+   "win\older_chat.py", "run") -WorkDir <project> -Triggers @((New-ScheduledTaskTrigger -Daily -At 07:15),
+   (New-ScheduledTaskTrigger -Daily -At 14:15)) -Priority 7 -LimitHours 4` (registered 2026-11-29).

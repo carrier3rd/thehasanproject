@@ -51,7 +51,8 @@ LOG = ROOT / "logs" / "older-handoff.log"
 HUB_HOST = os.environ.get("VOD_HUB_HOST", "server")
 HUB_REL = os.environ.get("VOD_HUB_REL", "projects/hasan-hub")
 HUB = Path.home() / HUB_REL
-SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", HUB_HOST]
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
+       HUB_HOST]
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 SOURCE_LABEL = "YouTube re-upload"
@@ -333,8 +334,9 @@ def run_chat_all(only: str | None = None, dry_run: bool = False, stop=None) -> d
 
 # ---------------------------------------------------------------- the copy
 def _run(cmd: list[str], timeout: int = 600) -> subprocess.CompletedProcess:
+    # stdin closed: under Task Scheduler (conhost --headless) ssh could otherwise sit waiting on it (Nov 29 2026)
     return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                          creationflags=NOWIN)
+                          creationflags=NOWIN, stdin=subprocess.DEVNULL)
 
 
 def hub_intake(yt: str) -> dict:
@@ -358,7 +360,7 @@ def copy_folder(folder: Path) -> bool:
     if HUB_HOST:
         _run(SSH + [f"if not exist %USERPROFILE%\\{HUB_REL.replace('/', chr(92))}\\data\\incoming "
                     f"mkdir %USERPROFILE%\\{HUB_REL.replace('/', chr(92))}\\data\\incoming"], timeout=120)
-        return _run(["scp", "-q", "-r", "-o", "BatchMode=yes", str(folder), f"{HUB_HOST}:{HUB_REL}/data/incoming/"],
+        return _run(["scp", "-q", "-r", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", str(folder), f"{HUB_HOST}:{HUB_REL}/data/incoming/"],
                     timeout=3600).returncode == 0
     dest = HUB / "data" / "incoming" / folder.name
     dest.parent.mkdir(parents=True, exist_ok=True)
