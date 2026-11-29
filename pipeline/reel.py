@@ -1518,7 +1518,7 @@ def write_week(cfg, st, con, streams, week, judged, checked, screened, client, y
     d = reels_dir(cfg)
     d.mkdir(parents=True, exist_ok=True)
     tmp = d / f"{week}.json.tmp"
-    tmp.write_text(json.dumps(out, ensure_ascii=False, indent=1))
+    tmp.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(d / f"{week}.json")
     print(f"week {week}: wrote {len(clips)} clip(s) from {len(judged)} judged, {len(wrong)} wrong on camera, "
           f"{len(facts)} fact-check(s) -> "
@@ -1535,7 +1535,7 @@ def needs_work(cfg, con, week: str) -> bool:
     path = reels_dir(cfg) / f"{week}.json"
     if not path.exists():
         return bool(week_streams(con, week))
-    old = json.loads(path.read_text())
+    old = json.loads(path.read_text(encoding="utf-8"))
     return old.get("fingerprint") != fingerprint(con, week_streams(con, week)) or old.get("version") != VERSION
 
 
@@ -1731,7 +1731,7 @@ def status(cfg) -> None:
         print(f"{b['created']} {b['kind']:6} {b['batch_id']} {len(b['keys'])} requests "
               f"{'collected' if b['collected'] else 'IN FLIGHT'} {b.get('usage', '')}")
     for p in sorted(reels_dir(cfg).glob("*.json")):
-        r = json.loads(p.read_text())
+        r = json.loads(p.read_text(encoding="utf-8"))
         print(f"reel {r['week']}..{r['week_end']}: {len(r['clips'])} clips, {len(r['streams'])} streams, "
               f"generated {r['generated_at']}")
 
