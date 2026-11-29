@@ -107,6 +107,7 @@ restarted, and their repeated failures are folded into one entry ("seen N times"
 | socialscope bsky normalize (daily 04:30) | It rebuilds its derived tables, so a rerun rewrites them. | No: the next night |
 | socialscope dgg site / site / dgg glossary | Yes (every 15 to 60 minutes). | No: the next run |
 | VOD night transcription (GPU PC) | Yes. A VOD cut part-way is transcribed again from its start; finished ones are kept. | Yes, between 00:00 and 05:30 only, with "VOD transcription run now" |
+| VOD older chat (GPU PC, 07:15 and 14:15) | Yes. Day logs are written .part then renamed, each video's sync is one appended line, chat bundles are sha256-checked and never replace a file; a rerun skips what is done. | Yes, between 06:30 and 22:30 only (never during night transcription) |
 | VOD yt-dlp update (GPU PC, daily 18:30, updates weekly) | Yes. It starts over; a failed update is rolled back by the script itself. | No: flagged if it fails |
 | Update manga reading list (GPU PC) | Not checked. | No: flagged |
 

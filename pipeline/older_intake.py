@@ -9,6 +9,11 @@ aligned, <id>.emb.npz and last <id>.json for data/transcripts). For each folder 
     file with the same content counts as done; one with different content is a conflict, left as it is and reported.
 The next hourly build (win/hub.py run) then loads them like any other VOD. Prints one JSON line per folder.
 
+A chat bundle (manifest "kind": "chat", 2026-11-29) adds chat to a stream already here: <id>.sync.json (start time and
+chat anchors from the PC's Whisper-word alignment; align_chat.py reads it because the stream's meta.json is left as it
+is) and <id>.jsonl.gz, both into data/chat/, the .sync.json first. Same checks and the same never-replace rule; a
+bundle for a stream whose transcript is not here is refused ("not_loaded") and left for the PC to send again.
+
   older_intake.py [--only ID]
 """
 from __future__ import annotations
@@ -23,7 +28,8 @@ from pathlib import Path
 from common import P, get_logger, load_config, make_dirs
 
 log = get_logger("older_intake")
-DEST = {".meta.json": "audio", ".info.json": "audio", ".jsonl.gz": "chat", ".emb.npz": "transcripts", ".json": "transcripts"}
+DEST = {".meta.json": "audio", ".info.json": "audio", ".sync.json": "chat", ".jsonl.gz": "chat", ".emb.npz": "transcripts",
+        ".json": "transcripts"}
 
 
 def sha256(p: Path) -> str:
@@ -67,12 +73,19 @@ def intake_one(cfg: dict, folder: Path) -> dict:
         p = folder / name
         if not p.exists() or sha256(p) != digest:
             return {**out, "status": "bad_copy", "why": f"{name}: missing or sha256 mismatch"}
-    twin = twitch_twin(cfg, man.get("upload_date", ""))
+    chat_only = man.get("kind") == "chat"
+    if chat_only:
+        if set(files) - {f"{vid}.sync.json", f"{vid}.jsonl.gz"}:
+            return {**out, "status": "error", "why": "a chat bundle may only carry <id>.sync.json and <id>.jsonl.gz"}
+        if not (P(cfg, "transcripts") / f"{vid}.json").exists():
+            return {**out, "status": "not_loaded", "why": "the stream is not in the hub yet"}
+    twin = None if chat_only else twitch_twin(cfg, man.get("upload_date", ""))
     if twin:
         shutil.rmtree(folder, ignore_errors=True)
         return {**out, "status": "duplicate", "why": f"the archive has this stream from Twitch ({twin})"}
-    tr = f"{vid}.json"
-    order = sorted(files, key=lambda n: n == tr)          # the transcript last: a build in between sees all or nothing
+    last = f"{vid}.jsonl.gz" if chat_only else f"{vid}.json"
+    order = sorted(files, key=lambda n: n == last)        # the transcript (chat: the chat) last: a build in between
+                                                          # sees all or nothing
     conflicts = []
     for name in order:
         target = dest_dir(cfg, name) / name

@@ -176,9 +176,26 @@ def set_anchors(con, vid: str, anchors, method: str):
                     [(vid, t, o, c, method) for t, o, c in anchors])
 
 
+SIDECAR_KEYS = ("stream_start_unix", "stream_start_source", "chat_anchors")
+
+
+def with_sidecar(cfg: dict, vid: str, meta: dict) -> dict:
+    """An older stream's start time and chat anchors that came after it was loaded (data/chat/<id>.sync.json, written
+    once by older_intake.py from the PC's Whisper-word alignment) fill in what its meta.json lacks."""
+    sp = P(cfg, "chat") / f"{vid}.sync.json"
+    if meta.get("stream_start_unix") or not sp.exists():
+        return meta
+    try:
+        side = json.loads(sp.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        log.warning("%s: unreadable %s (%s)", vid, sp.name, e)
+        return meta
+    return {**meta, **{k: side[k] for k in SIDECAR_KEYS if side.get(k) is not None}}
+
+
 def align_one(con, cfg: dict, vid: str, force: bool = False) -> str:
     audio = P(cfg, "audio")
-    meta = json.loads((audio / f"{vid}.meta.json").read_text())
+    meta = with_sidecar(cfg, vid, json.loads((audio / f"{vid}.meta.json").read_text()))
     ip = audio / f"{vid}.info.json"
     info = json.loads(ip.read_text()) if ip.exists() else {}
     con.execute("INSERT OR IGNORE INTO videos(id) VALUES(?)", (vid,))

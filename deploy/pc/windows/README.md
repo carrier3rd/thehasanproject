@@ -18,6 +18,14 @@ night_runner.sh, run_now.sh):
   refuses streams it has from Twitch, never overwrites. Placeholders ("NO STREAM TODAY") are skipped. State:
   `older/handoff.json`, log `logs/older-handoff.log`; `older_handoff.py status` / `run [--dry-run]` by hand. Needs
   `older_export.py` + `older_sync.py` (deploy/pc/) next to it or in `older/`.
+- **older chat (2026-11-29, `older_chat.py`, task "VOD older chat" 07:15 + 14:15, limit 4 h):** the no-caption older
+  streams get chat after all. For each Whisper transcript whose caption sync is `no_captions`: the two UTC day logs
+  from logs.zonian.dev / logs.ivr.fi (one request per 20 s, backs off, `older/chat/`), then the Whisper-word alignment
+  (`older_sync.sync_whisper_one`: the caption vote with the transcript's words, lag 12.3 s, threshold 20, per-hour
+  trim check) -> `older/sync_whisper.jsonl`. Streams that fit (ok, no trimmed hours) and are in the hub get a chat
+  bundle (`older_handoff.py chat`): `<id>.sync.json` (start, anchors) + `<id>.jsonl.gz` into the hub's `data/chat/`.
+  Never 00:00-06:00, stops itself at 23:30; ledger job `pc-older-chat`; progress `older/chat_status.json`;
+  `older_chat.py status`. Validation: `deploy/pc/sync_validate_whisper.py`.
 - **thermostat:** suspends transcription at 85 °C, resumes at 78 °C (`HOT`/`COOL` env vars).
 - **status:** one line every ~2 min in `logs/live-status.log`; `runner.py status` prints one now.
 

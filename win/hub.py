@@ -119,6 +119,9 @@ def signature() -> str:
         for f in sorted((ROOT / d).glob("*")):
             if f.is_file() and not f.name.endswith((".part", ".ytdl", ".tmp")):
                 h.update(f"{f.name} {f.stat().st_size}\n".encode())
+    # chat added later to an older stream (older_intake.py chat bundles): its .sync.json arrives with the chat
+    for f in sorted((ROOT / "data" / "chat").glob("*.sync.json")):
+        h.update(f"{f.name} {f.stat().st_size}\n".encode())
     return h.hexdigest()
 
 

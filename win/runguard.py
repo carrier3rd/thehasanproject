@@ -162,6 +162,15 @@ JOBS = {
             "kept. Restarted only between 00:00 and 05:30 (transcription runs at night; it stops itself at 06:00). By "
             "hand: Start-ScheduledTask 'VOD transcription run now'.",
         probes=[{"log": "~/vod-archive/logs/pc-status.txt"}, {"log": "~/vod-archive/logs/night-runner.log"}]),
+    "pc-older-chat": dict(
+        name="VOD older chat (PC)", tasks=["VOD older chat"], resumable=True, auto=True, window=("06:30", "22:30"),
+        how="older_chat.py (vod-archive/win): downloads the older streams' public day logs (.part then rename), "
+            "appends one Whisper-sync line per video to older/sync_whisper.jsonl and sends chat bundles to the hub "
+            "(sha256-checked, never overwrites); a rerun skips what is done. Daytime only (never 00:00-06:00, stops "
+            "itself at 23:30). By hand: Start-ScheduledTask 'VOD older chat'.",
+        probes=[{"json": "~/vod-archive/older/chat_status.json",
+                 "keys": ["updated", "state", "video", "date", "position", "of", "counts", "left"]},
+                {"log": "~/vod-archive/logs/older-handoff.log"}]),
     "pc-ytdlp": dict(name="VOD yt-dlp update (PC)", tasks=["VOD yt-dlp update"], resumable=True, auto=False,
                      how="daily 18:30, updates once a week (win/ytdlp_update.py); a rerun starts over, and a failed "
                          "update is rolled back by the script itself. By hand: Start-ScheduledTask 'VOD yt-dlp update'.",

@@ -14,9 +14,18 @@ Files per video (the video id is the plain YouTube id, as for the older streams 
   <id>.emb.npz      speaker embeddings, as for livestreams
   <id>.json         the transcript (video_id set to <id>), copied last
 Skipped, and remembered in older/handoff.json: "NO STREAM TODAY" placeholders and near-empty transcripts. Videos
-synced "no_captions" (the whole approved queue so far) or "weak" get no chat.
+synced "no_captions" (the whole approved queue so far) or "weak" get no chat in this first bundle.
+
+Chat later (owner OK 2026-11-29): older_chat.py lines the no-caption videos up with their Whisper words
+(older/sync_whisper.jsonl) and then calls run_chat_all(): a stream already in the hub whose Whisper fit is "ok", with no
+trim_suspect_hours and its day logs here, gets a chat bundle in older/handoff/<id>/ (manifest "kind": "chat"):
+  <id>.sync.json    stream_start_unix, stream_start_source "whisper_sync", chat_anchors, the note and the fit
+  <id>.jsonl.gz     the chat on the video's clock, as above
+The hub puts both in data/chat/ (never replacing a file); align_chat.py reads the start and anchors from the .sync.json
+because the stream's meta.json is not changed. The outcome is kept in handoff.json under the video's "chat" key.
 
   python older_handoff.py run [--only YTID] [--dry-run]     everything finished and not sent yet
+  python older_handoff.py chat [--only YTID] [--dry-run]    chat bundles for streams already in the hub
   python older_handoff.py status
 runner.py calls send() after each older transcript and run_all() when it starts, so new ones flow on their own.
 """
@@ -47,6 +56,7 @@ NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 SOURCE_LABEL = "YouTube re-upload"
 CHAT_NOTE = "aligned from public logs (approximate)"
+WHISPER_SOURCE = "whisper_sync"
 MIN_WORDS = 500                 # less than this is a "no stream today" screen or a broken file, not a stream
 PLACEHOLDER = re.compile(r"\bno stream today\b", re.I)
 
@@ -129,29 +139,41 @@ def video_records(yt: str, rec: dict, doc: dict, chat: dict | None = None) -> tu
     return info, meta, transcript
 
 
-def aligned_chat(yt: str, rec: dict) -> tuple[dict, list[dict]] | None:
-    """Anchors and stream-clock chat rows from the cached captions and day logs (never downloads anything)."""
-    day = dt.date.fromisoformat(rec["date"])
-    need = [OLDER / "captions" / f"{yt}.json3.gz"] + [OLDER / "chat" / f"{d}.txt.gz" for d in (day, day + dt.timedelta(days=1))]
-    if not need[0].exists() or not need[1].exists():
-        return None
+def _older_modules():
     for d in (Path(__file__).resolve().parents[1], OLDER):       # deploy/pc/ in the repo, older/ on the PC
         if (d / "older_export.py").exists() and str(d) not in sys.path:
             sys.path.insert(0, str(d))
     import older_export as ox
     import older_sync as osy
+    return ox, osy
+
+
+def aligned_chat(yt: str, rec: dict) -> tuple[dict, list[dict]] | None:
+    """Anchors and stream-clock chat rows from the cached captions (or, for a Whisper-mode record, the Whisper
+    transcript) and day logs (never downloads anything). None when an input is not here or no 10-minute windows
+    agree on an offset (a Whisper record then gets no chat; a caption record keeps the old single low-confidence
+    anchor)."""
+    day = dt.date.fromisoformat(rec["date"])
+    whisper = rec.get("source") == "whisper"
+    words_file = OLDER / "transcripts" / f"yt_{yt}.json" if whisper else OLDER / "captions" / f"{yt}.json3.gz"
+    need = [words_file] + [OLDER / "chat" / f"{d}.txt.gz" for d in (day, day + dt.timedelta(days=1))]
+    if not need[0].exists() or not need[1].exists():
+        return None
+    ox, osy = _older_modules()
     import math
-    words = osy.captions(yt)
-    d0, d1 = osy.chat_day(day), (osy.chat_day(day + dt.timedelta(days=1)) if need[2].exists() else None)
+    words = osy.whisper_words(yt) if whisper else osy.captions(yt)
+    d0, d1 = osy.chat_day(day, fetch=False), osy.chat_day(day + dt.timedelta(days=1), fetch=False)
     chat = [(t, w) for t, txt in (d0 or []) + (d1 or []) for w in set(osy.tok(txt))]
     dur = float(rec["duration"])
-    anchors, _ = ox.anchors_for(words, chat, rec["offset_raw"], dur)
+    anchors, nwin = ox.anchors_for(words, chat, rec["offset_raw"], dur)
+    if whisper and anchors == [(0.0, 0.0, 0.3)]:
+        return None
     start = rec["start_unix"]
     s_int = math.floor(start)
     anchors = [[t, round(o + start - s_int, 2), c] for t, o, c in anchors]
     offs = [o for _, o, _ in anchors]
     rows = ox.chat_rows(day, s_int + min(offs) - 60, s_int + max(offs) + dur + 60, s_int)
-    return {"stream_start_unix": s_int, "chat_anchors": anchors}, rows
+    return {"stream_start_unix": s_int, "chat_anchors": anchors, "windows": nwin}, rows
 
 
 def write(p: Path, obj, gz: bool = False) -> None:
@@ -191,6 +213,122 @@ def prepare(yt: str, rec: dict, doc: dict) -> tuple[Path, str]:
     write(folder / "manifest.json", {"id": yt, "upload_date": info["upload_date"], "files": files,
                                      "made": dt.datetime.now().isoformat(timespec="seconds")})
     return folder, (f"chat: {len(rows)} messages, {CHAT_NOTE}" if rows else why)
+
+
+def whisper_chat_plan(wrec: dict | None) -> tuple[bool, str]:
+    """(send chat?, why) for a Whisper-mode sync record: the caption rule (status ok, no trimmed hours), and every
+    UTC day the video spans must have its log here."""
+    if not wrec:
+        return False, "no Whisper sync yet"
+    status = wrec.get("status")
+    if status != "ok":
+        why = {"weak": f"weak fit (strength {wrec.get('strength')}, needs 20)", "no_fit": "no fit",
+               "no_chat_log": "no public chat log for the day", "no_transcript": "no transcript"}.get(status, status)
+        return False, f"Whisper sync: {why}: no chat"
+    if wrec.get("trim_suspect_hours"):
+        return False, f"upload looks trimmed (hours {wrec['trim_suspect_hours']}): no chat"
+    missing = set(wrec.get("chat_days_missing") or [])
+    if missing:
+        a = float(wrec["start_unix"])
+        spans = {str(dt.datetime.fromtimestamp(t, dt.timezone.utc).date())
+                 for t in (a, a + float(wrec.get("duration") or 0))}
+        if spans & missing:
+            return False, f"public chat log missing for {', '.join(sorted(spans & missing))}: no chat"
+    return True, CHAT_NOTE
+
+
+def sync_sidecar(wrec: dict, chat: dict) -> dict:
+    """data/chat/<id>.sync.json on the hub: what align_chat.py would otherwise read from the meta.json."""
+    return {"stream_start_unix": int(chat["stream_start_unix"]), "stream_start_source": WHISPER_SOURCE,
+            "chat_anchors": chat["chat_anchors"], "chat_source_note": CHAT_NOTE,
+            "sync": {"source": "whisper", **{k: wrec.get(k) for k in ("status", "strength", "start_utc", "offset_raw",
+                                                                     "trim_suspect_hours", "lag_assumed")},
+                     "windows": chat.get("windows")}}
+
+
+def prepare_chat(yt: str, wrec: dict) -> tuple[Path | None, str, int]:
+    """older/handoff/<id>/ with the chat bundle. -> (folder or None, why, messages)."""
+    ok, why = whisper_chat_plan(wrec)
+    if not ok:
+        return None, why, 0
+    got = aligned_chat(yt, wrec)
+    if not got:
+        return None, "no 10-minute windows agree on an offset, or an input is missing here: no chat", 0
+    chat, rows = got
+    if not rows:
+        return None, "no chat messages in the video's time span: no chat", 0
+    folder = OUT / yt
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+    write(folder / f"{yt}.sync.json", sync_sidecar(wrec, chat))
+    write(folder / f"{yt}.jsonl.gz", rows, gz=True)
+    files = {p.name: sha256(p) for p in sorted(folder.iterdir())}
+    write(folder / "manifest.json", {"id": yt, "kind": "chat", "upload_date": dt.date.fromisoformat(wrec["date"]).strftime("%Y%m%d"),
+                                     "files": files, "made": dt.datetime.now().isoformat(timespec="seconds")})
+    return folder, f"{len(rows)} messages, {len(chat['chat_anchors'])} anchor(s)", len(rows)
+
+
+def send_chat(yt: str, wrec: dict | None, state: dict, dry_run: bool = False) -> str:
+    """Chat for a stream the hub already has. Records the outcome in state[yt]["chat"]; never raises for an
+    ordinary failure. -> "in_hub", "rejected", "not in hub", or a retry status ("copy failed", "bad_copy", ...)."""
+    ent = state.get(yt) or {}
+    if ent.get("status") != "in_hub":
+        return "not in hub"
+    t0 = dt.datetime.now()
+    folder, why, n = prepare_chat(yt, wrec)
+    if dry_run:
+        if folder:
+            shutil.rmtree(folder, ignore_errors=True)
+        return f"{'ready' if folder else 'rejected'} ({why})"
+    if folder is None:
+        ent["chat"] = {"status": "rejected", "why": why, "at": t0.isoformat(timespec="seconds")}
+        log(f"{yt} {ent.get('date')}: chat rejected ({why})")
+        return "rejected"
+    size = sum(p.stat().st_size for p in folder.iterdir() if p.name != "manifest.json")
+    if not copy_folder(folder):
+        log(f"{yt}: chat copy to the hub failed; will retry")
+        return "copy failed"
+    got = hub_intake(yt)
+    status = got["status"]
+    if status in ("bad_copy", "error", "incomplete", "not_loaded"):
+        log(f"{yt}: hub chat intake {status}: {got.get('why')}; will retry")
+        return status
+    shutil.rmtree(folder, ignore_errors=True)
+    ent["chat"] = {"status": status, "why": got.get("why") or why, "messages": n, "bytes": size,
+                   "strength": wrec.get("strength"), "seconds": round((dt.datetime.now() - t0).total_seconds(), 1),
+                   "at": t0.isoformat(timespec="seconds")}
+    log(f"{yt} {ent.get('date')}: chat {status} ({ent['chat']['why']})")
+    return status
+
+
+def run_chat_all(only: str | None = None, dry_run: bool = False, stop=None) -> dict:
+    """Chat bundles for every stream in the hub that has a Whisper sync record and no chat outcome yet."""
+    try:
+        with lock():
+            _, osy = _older_modules()
+            wrecs = osy.whisper_records(str(OLDER / "sync_whisper.jsonl"))
+            state = load_json(STATE, {})
+            todo = [y for y, e in state.items() if e.get("status") == "in_hub" and y in wrecs
+                    and (not only or y == only) and (only or not e.get("chat"))]
+            todo.sort(key=lambda y: state[y].get("date", ""), reverse=True)
+            counts: dict[str, int] = {}
+            for y in todo:
+                if stop is not None and (stop() if callable(stop) else stop.is_set()):
+                    break
+                try:
+                    st = send_chat(y, wrecs[y], state, dry_run)
+                except Exception as e:  # noqa: BLE001
+                    st = "error"
+                    log(f"{y}: chat {e!r}")
+                if not dry_run:
+                    save_json(STATE, state)
+                counts[st.split(" ")[0]] = counts.get(st.split(" ")[0], 0) + 1
+                if st in ("copy failed", "error"):
+                    break                   # the hub is unreachable or broken: try again next time
+            return counts
+    except Busy as e:
+        return {"busy": str(e)}
 
 
 # ---------------------------------------------------------------- the copy
@@ -327,7 +465,7 @@ def _run_all(only: str | None, dry_run: bool, stop) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["run", "status"])
+    ap.add_argument("cmd", choices=["run", "chat", "status"])
     ap.add_argument("--only")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
@@ -337,7 +475,14 @@ def main() -> int:
         for v in state.values():
             c[v["status"]] = c.get(v["status"], 0) + 1
         waiting = [y for y in finished() if y not in state]
-        print(json.dumps({"sent_or_skipped": c, "waiting": len(waiting)}))
+        chat: dict[str, int] = {}
+        for v in state.values():
+            if v.get("chat"):
+                chat[v["chat"]["status"]] = chat.get(v["chat"]["status"], 0) + 1
+        print(json.dumps({"sent_or_skipped": c, "waiting": len(waiting), "chat": chat}))
+        return 0
+    if a.cmd == "chat":
+        print(json.dumps(run_chat_all(a.only, a.dry_run)))
         return 0
     print(json.dumps(run_all(a.only, a.dry_run)))
     return 0
