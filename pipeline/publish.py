@@ -207,7 +207,9 @@ def main():
             log.error("PUBLISH FAILED: %s", p)
         tmp.unlink()
         return 1
-    replace_file(tmp, dest)
+    # reel.py, features.py and older_facts.py keep public.db open for a whole step (up to ~35 min); Windows refuses
+    # the swap until they let go, so wait for the gap between their steps (2026-11-29: 60 s was not enough)
+    replace_file(tmp, dest, wait_s=3600)
     size = dest.stat().st_size / 1e6
     print(f"public.db: {size:.1f} MB, " + ", ".join(f"{n} {k}" for k, n in counts.items()))
     print(f"opt-out test passed ({len(ex_names)} name(s), {len(ex_ids)} id(s) excluded)")
