@@ -341,7 +341,7 @@ const CARDS = [
     src: [['Senate Executive Report 109-16', 'https://www.govinfo.gov/content/pkg/CRPT-109erpt16/html/CRPT-109erpt16.htm']] },
   { id: 'receipts-empty', kind: 'receipt', placeholder: true,
     h: 'Receipts are coming',
-    ctx: 'Then-vs-now pairs where he changed a position he stated as his own. Each one is checked by hand before it goes up.' },
+    ctx: 'Then-vs-now pairs where he changed a position he stated as his own. Each one is checked twice against the transcript before it goes up.' },
 ];
 
 const HOURS = [
@@ -652,6 +652,24 @@ async function loadBlind() {
   placeBlind();
 }
 
+// ---------------------------------------------------------------- receipts (features.py; published once the second
+// check confirms them, Nov 29 2026): the newest few replace the placeholder; with none, the placeholder stays
+async function loadReceipts() {
+  const d = await getJSON('/api/features/receipts');
+  const rs = (d.receipts || []).filter(r => r && r.a && r.b).sort((x, y) => (y.b.date || '').localeCompare(x.b.date || '')).slice(0, 3);
+  if (!rs.length) return;
+  const cards = rs.map(r => ({ id: 'receipt-' + r.id, kind: 'receipt', date: dayLabel((r.b.date || '').replace(/-/g, '')),
+    h: r.title, ctx: r.question,
+    lines: [`First (${isoDay(r.a.date)}): ${r.then_said} “${r.a.quote}”`, `Later (${isoDay(r.b.date)}): ${r.now_said} “${r.b.quote}”`,
+      r.context ? `Context: ${r.context}` : null].filter(Boolean),
+    vid: r.b.video_id, t: Math.max(0, Math.floor(+r.b.t - 5)), link: `receipts.html#r-${encodeURIComponent(r.id)}` }));
+  const at = CARDS.findIndex(c => c.id === 'receipts-empty');
+  const rest = CARDS.filter(c => c.id !== 'receipts-empty');
+  rest.splice(at < 0 ? rest.length : at, 0, ...cards);
+  CARDS.splice(0, CARDS.length, ...rest);
+  drawChips(); drawFeed();
+}
+
 // On phones each long list shows its first few items and a "Show all" button under it. It watches the list, so every
 // redraw (new data, a chip filter) is shortened again unless the reader already opened that list.
 const PHONE = window.matchMedia('(max-width: 640px)');
@@ -690,6 +708,7 @@ $('#checks-nov25').replaceChildren(...CHECKS_NOV25.map(card));
   try { await loadChecks(day); } catch (e) { /* the hand-made fallback stays */ }
   try { await loadWeek(); } catch (e) { /* the hand-made fallback stays */ }
   try { await loadBlind(); } catch (e) { /* the placeholder card stays */ }
+  try { await loadReceipts(); } catch (e) { /* the placeholder card stays */ }
   if (location.hash) { openForHash(); const t = document.getElementById(location.hash.slice(1)); if (t) t.scrollIntoView(); }
 })();
 try { const a = localStorage.getItem('mock-q2-2026-11-21'); if (a) answer(a); } catch (e) {}
