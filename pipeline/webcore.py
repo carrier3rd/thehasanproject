@@ -21,6 +21,9 @@ import chatflags
 import features
 import feedback
 
+# /api/status sections that Claude writes (claude -p): shown as "pending" while Claude is unavailable
+CLAUDE_SECTIONS = {"latest", "weekly", "factchecks", "lowfill", "chat", "spotlight", "chatvs", "receipts", "quiz"}
+
 PAGE = 50
 RATE_LIMITED = ("/api/search", "/api/semantic", "/api/chat/search", "/api/chat/author.csv")
 
@@ -810,8 +813,26 @@ def create_app(cfg: dict, mode: str = "public") -> FastAPI:
                         through = r.get("through")           # the newest fact-checks are not tagged yet
                     items.append(item(f"report-{r['id']}", f"Fact-checks: {r['title']}", f"factchecks.html?r={r['id']}",
                                       tagged, through, state(through), f"{len(r['items'])} claims, {added} added from new streams"))
+        # Claude unavailable (pipeline/claude_gate.py: out of usage or logged out): the sections Claude writes keep
+        # their last results, and a section that is behind says its new results are pending instead of "catching up".
+        # Only the date is shown, never the error text.
+        paused = None
+        try:
+            import claude_gate
+            cs = claude_gate.read()
+            if not cs.get("available", True) and cs.get("since"):
+                paused = str(cs["since"])[:10]
+        except Exception:  # noqa: BLE001
+            pass
+        if paused:
+            for x in items:
+                if x["state"] == "working" and (x["key"] in CLAUDE_SECTIONS or x["key"].startswith("report-")):
+                    x["state"] = "paused"
+                    x["note"] = ((x["note"] + "; ") if x["note"] else "") + \
+                        f"new results are pending (the automatic checks are paused since {paused})"
         return JSONResponse({"newest_stream": dict(row) if row else None, "published": published, "items": items,
-                             "behind": sum(1 for x in items if x["state"] == "working")},
+                             "behind": sum(1 for x in items if x["state"] in ("working", "paused")),
+                             "paused_since": paused},
                             headers={"Cache-Control": "no-cache"})
 
     @app.get("/api/reports/{rid}")

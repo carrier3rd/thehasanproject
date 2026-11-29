@@ -381,7 +381,15 @@ def test_subscription_stops_at_the_usage_limit_and_resumes(sub_project, monkeypa
     assert not list((reel.root(cfg) / "screen").glob("*.json"))     # a limit is not cached as a failure
     fake = FakeClaude()
     monkeypatch.setattr("subprocess.run", fake)
+    # the shared Claude state (claude_gate.py) holds every Claude step off until the retry time: no call, no retry storm
+    assert reel.build(cfg, WEEK, yes=True) == "limit" and fake.calls == []
+    import claude_gate
+    st = claude_gate.read()
+    assert st["available"] is False and st["kind"] == "usage limit" and st["source"] == "reel.py screen"
+    # an hour later one step is let through; its success clears the state and the week is written from the cache
+    monkeypatch.setattr(claude_gate.time, "time", lambda: dt.datetime.fromisoformat(st["next_try"]).timestamp() + 1)
     assert reel.weekly(cfg, now=dt.datetime(2026, 11, 8, 12))[0] == f"{WEEK}: written"
+    assert claude_gate.read()["available"] is True and claude_gate.read()["last_outage"]["kind"] == "usage limit"
 
 
 def test_latest_first_does_the_newest_day_first_and_writes_the_same_week(sub_project, monkeypatch):

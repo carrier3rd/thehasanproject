@@ -50,6 +50,7 @@ class World:
 @pytest.fixture
 def w(tmp_path, monkeypatch):
     monkeypatch.setattr(runguard, "daemons_status", lambda tasks=None: [])
+    monkeypatch.setattr(runguard.upkeep, "run_all", lambda st, now, d: [])   # tested on their own below
     return World(tmp_path)
 
 
@@ -407,3 +408,100 @@ def test_a_resume_that_fails_at_once_is_a_new_entry(w):
     g, res = w.watch(T0 + 3 * H, [t(last=T0 + 2 * H, result=0, next_=T0 + 14 * H)])    # a later restart works
     second = [e for e in g.entries if e["kind"] == "half-run"][1]
     assert res["open"] == [] and second["outcome"].startswith("finished later")
+
+
+# ---------------------------------------------------------------- Claude unavailable, upkeep checks (2026-11-28)
+import upkeep  # noqa: E402
+
+
+def test_claude_job_is_not_restarted_while_claude_is_unavailable(w):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("claude_gate", REPO / "pipeline" / "claude_gate.py")
+    gate = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gate)
+    gate.unavailable("logged out", "Not logged in", "reel.py fact", now=T0 - 3 * H)
+    name = "VOD reel backfill"
+    w.watch(T0 - 2 * H, [task(name, state="Running", last=T0 - 2 * H, result=267009, limit=8 * H, next_=T0 + 22 * H)])
+    g, res = w.watch(T0, [task(name, last=T0 - 2 * H, result=1, limit=8 * H, next_=T0 + 22 * H)])
+    [e] = res["open"]
+    assert e["state"] == "waiting" and "Claude is unavailable" in e["actions"][-1]["what"] and w.started == []
+    now = (w.d / "NOW.md").read_text(encoding="utf-8")
+    gate._write({"available": True})                                  # Claude is back: the usual restart rules
+    g, res = w.watch(T0 + 900, [task(name, last=T0 - 2 * H, result=1, limit=8 * H, next_=T0 + 22 * H)])
+    assert w.started == [name]
+
+
+def test_now_shows_claude_and_upkeep_warnings_open_and_close(w):
+    checks = [upkeep.check("claude", "Claude (claude -p)", "UNAVAILABLE since 2026-11-28 09:00: logged out", "Claude down"),
+              upkeep.check("disk-c", "Disk C:", "20 GB free of 476 GB (4%)", "C: is low on space")]
+    g = w.guard(T0)
+    g.upkeep(checks)
+    g.save()
+    now = (w.d / "NOW.md").read_text(encoding="utf-8")
+    assert "## Claude: UNAVAILABLE since" in now and "Disk C:: 20 GB free" in now and "(warning)" in now
+    assert "C: is low on space" in now and "Claude down" in now       # open warnings listed
+    log = (w.d / "HALF-RUNS.md").read_text(encoding="utf-8")
+    assert "upkeep warning: Disk C:" in log and "still open" in log
+    g = w.guard(T0 + 900)
+    g.upkeep([upkeep.check("disk-c", "Disk C:", "200 GB free of 476 GB (42%)")])
+    g.save()
+    assert [e["outcome"] for e in g.entries if e["job"] == "upkeep:disk-c"][0].startswith("fine again")
+    assert len([e for e in g.entries if e["job"] == "upkeep:disk-c"]) == 1
+
+
+def test_disk_projects_days_to_full_and_warns():
+    st = {}
+    U = type("U", (), {})
+
+    def usage(free, total=500e9):
+        u = U()
+        u.free, u.total = free, total
+        return lambda p: u
+    t = T0
+    for i in range(48):                                   # two days, 5 GB a day used, 200 GB free at the end
+        upkeep.disk(st, t + i * H, usage=usage(210e9 - i * H * 5e9 / 86400), paths=[REPO])
+    [c] = upkeep.disk(st, t + 48 * H, usage=usage(200e9), paths=[REPO])
+    assert "using about 5.0 GB a day" in c["text"] and "full in about 40 days" in c["text"] and c["warn"] is None
+    [c] = upkeep.disk({}, t, usage=usage(25e9), paths=[REPO])
+    assert c["warn"] and "low on space" in c["warn"]       # under 30 GB
+    [c] = upkeep.disk({}, t, usage=usage(60e9, 1000e9), paths=[REPO])
+    assert c["warn"]                                       # under 15%
+    fast = {}
+    for i in range(48):
+        upkeep.disk(fast, t + i * H, usage=usage(400e9 - i * H * 30e9 / 86400), paths=[REPO])
+    [c] = upkeep.disk(fast, t + 48 * H, usage=usage(340e9), paths=[REPO])
+    assert c["warn"] and "full in about" in c["warn"]      # plenty free, but full within 21 days
+
+
+def test_backup_tailscale_and_ytdlp_checks(tmp_path):
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "backup-status.json").write_text(json.dumps({"last_ok": T0 - 3 * 86400, "repos": {
+        "rclone:gdrive:backup": {"error": "rateLimitExceeded"}}}))
+    [b] = upkeep.backup(T0, hub=tmp_path)
+    assert b["warn"] and "rateLimitExceeded" in b["warn"]
+    assert upkeep.backup(T0, hub=tmp_path / "nope") == []
+
+    class R:
+        def __init__(self, exp):
+            self.stdout = json.dumps({"Self": {"KeyExpiry": exp}})
+    st = {}
+    [c] = upkeep.tailscale(st, T0, runner=lambda *a, **k: R("2026-12-10T12:00:00Z"))
+    assert c["warn"] and "expires 2026-12-10" in c["text"]
+    [c] = upkeep.tailscale({}, T0, runner=lambda *a, **k: R(None))
+    assert c["warn"] is None and "disabled" in c["text"]
+    (tmp_path / "ytdlp-update.json").write_text(json.dumps({"C:/x/hub/.venv": {
+        "version": "2026.11.23", "result": "rolled back", "detail": "test failed", "t": "2026-11-28T10:00:00"}}))
+    [y] = upkeep.ytdlp(tmp_path)
+    assert y["warn"] and "rolled back" in y["warn"]
+
+
+def test_trim_logs(tmp_path):
+    big, small, old = tmp_path / "logs" / "a.log", tmp_path / "logs" / "b.log", tmp_path / "logs" / "hub-2026-01-01.log"
+    big.parent.mkdir()
+    big.write_bytes(b"x" * (upkeep.LOG_MAX + 1))
+    small.write_text("ok")
+    old.write_text("old")
+    os.utime(old, (T0 - 200 * 86400, T0 - 200 * 86400))
+    done = upkeep.trim_logs(T0, hub=tmp_path, globs=["{hub}/logs/*.log"])
+    assert (tmp_path / "logs" / "a.log.1").exists() and not big.exists() and small.exists() and not old.exists()
+    assert any("moved a.log" in d for d in done) and any("deleted hub-2026-01-01.log" in d for d in done)

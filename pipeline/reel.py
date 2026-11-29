@@ -38,6 +38,7 @@ import sys
 import time
 from pathlib import Path
 
+import claude_gate
 from common import P, get_logger, load_config, make_dirs
 from feedback import unique_ids
 from rhetoric import api_client, read_jsonl
@@ -413,8 +414,12 @@ def tidy(value: dict) -> dict:
 
 
 # ---------------------------------------------------------------- subscription backend (claude -p)
-class UsageLimit(Exception):
-    """The Claude login hit its usage limit (or is logged out): stop, keep what is cached, resume next run."""
+class UsageLimit(claude_gate.Unavailable):
+    """Claude can't be used now (usage limit, logged out, CLI missing, outage; claude_gate.py): stop, keep what is
+    cached, resume next run. Recorded in the shared Claude state, so other steps skip Claude until the retry time.
+    args: (kind, detail); kind is one of claude_gate.RETRY_MIN, or "skipped" (the shared state said not to try)."""
+    def __str__(self):
+        return ": ".join(str(a) for a in self.args) if self.args else "Claude unavailable"
 
 
 URL_RE = re.compile(r"https?://[^\s\"'<>\]\)\\]+")
@@ -458,7 +463,7 @@ def cli_args(st: dict, kind: str, system: str, schema: dict | None) -> list[str]
 
 def cli_value(kind: str, lines: list[str], schema: dict | None) -> dict:
     """The cache value for one `claude -p` run, in the same shape `collect` writes for a batch result."""
-    final, urls = None, []
+    final, urls, errors = None, [], []
     for line in lines:
         try:
             ev = json.loads(line)
@@ -466,6 +471,8 @@ def cli_value(kind: str, lines: list[str], schema: dict | None) -> dict:
             continue
         if ev.get("type") == "result":
             final = ev
+        elif ev.get("type") == "assistant" and ev.get("error"):    # e.g. "authentication_failed", "rate_limit"
+            errors.append(str(ev["error"]))
         elif ev.get("type") == "user":      # tool results: the URLs the web searches actually returned
             for blk in (ev.get("message") or {}).get("content") or []:
                 if isinstance(blk, dict) and blk.get("type") == "tool_result":
@@ -474,8 +481,13 @@ def cli_value(kind: str, lines: list[str], schema: dict | None) -> dict:
         return {"status": "errored"}
     text = str(final.get("result") or "")
     if final.get("is_error") or final.get("subtype") not in ("success", None):
-        if LIMIT_RE.search(text) or final.get("api_error_status") in (401, 403, 429):
-            raise UsageLimit(text[:200] or str(final.get("api_error_status")))
+        why = claude_gate.classify(text, final.get("api_error_status"), errors[-1] if errors else None)
+        if why is None and LIMIT_RE.search(text):
+            why = "usage limit"
+        if why in ("usage limit", "logged out"):
+            raise UsageLimit(why, text[:200] or str(final.get("api_error_status")))
+        if why == "outage":            # Anthropic's side: not this request's fault, so not cached as an attempt
+            return {"status": "outage", "detail": text[:200]}
         return {"status": "truncated" if "max_turns" in str(final.get("subtype")) else "errored"}
     if final.get("stop_reason") == "refusal":
         return {"status": "refused"}
@@ -496,13 +508,20 @@ def cli_value(kind: str, lines: list[str], schema: dict | None) -> dict:
 
 def run_cli(cfg, st: dict, kind: str, reqs: list[tuple[str, str, str, dict | None]]) -> int:
     """Answer requests one `claude -p` call each (a few at a time) and cache them like batch results.
-    Raises UsageLimit when the login is out of usage; everything answered so far stays cached."""
+    Raises UsageLimit when Claude can't be used (out of usage, logged out, CLI missing, an outage, or the shared
+    state in claude_gate.py says so); everything answered so far stays cached. A failure that is not the request's
+    fault (the CLI failing to run, an outage) is never cached, so a long outage can't use up a request's retries."""
     import subprocess
     from concurrent.futures import ThreadPoolExecutor
 
+    source = f"reel.py {kind}"
+    why = claude_gate.blocked(source)
+    if why:
+        log.warning("%s: %s", kind, why)
+        raise UsageLimit("skipped", why)
     env = cli_env()
 
-    def one(req) -> tuple[str, dict]:
+    def one(req) -> tuple[str, dict | None]:
         key, system, user, schema = req
         try:
             p = subprocess.run(cli_args(st, kind, system, schema), input=user, capture_output=True, text=True,
@@ -510,14 +529,17 @@ def run_cli(cfg, st: dict, kind: str, reqs: list[tuple[str, str, str, dict | Non
                                encoding="utf-8")
         except subprocess.TimeoutExpired:
             return key, {"status": "errored"}
+        except OSError as e:                       # the CLI is gone or can't start
+            raise UsageLimit("missing", f"claude could not start: {e}")
         if p.returncode != 0 and not p.stdout.strip():
-            if LIMIT_RE.search(p.stderr):
-                raise UsageLimit(p.stderr.strip()[:200])
+            why = claude_gate.classify(p.stderr) or ("usage limit" if LIMIT_RE.search(p.stderr) else None)
+            if why in ("usage limit", "logged out"):
+                raise UsageLimit(why, p.stderr.strip()[:200])
             log.warning("%s %s: claude exited %d: %s", kind, key, p.returncode, p.stderr.strip()[:200])
-            return key, {"status": "errored"}
+            return key, None                       # the CLI itself failed: not cached, asked again next run
         return key, cli_value(kind, p.stdout.splitlines(), schema)
 
-    done, limit = 0, None
+    done, limit, failed = 0, None, []
     with ThreadPoolExecutor(max_workers=max(1, st["cli_workers"])) as pool:
         futures = [pool.submit(one, r) for r in reqs]
         for fut in futures:
@@ -530,6 +552,13 @@ def run_cli(cfg, st: dict, kind: str, reqs: list[tuple[str, str, str, dict | Non
                 for f in futures:
                     f.cancel()
                 continue
+            if value is None or value["status"] == "outage":
+                failed.append((value or {}).get("detail") or "the claude CLI failed to run")
+                if len(failed) >= 3 and not done:  # three in a row and nothing answered: stop this run
+                    limit = limit or UsageLimit("outage", failed[-1])
+                    for f in futures:
+                        f.cancel()
+                continue
             if value["status"] != "succeeded":
                 prev = cache_get(cfg, kind, key) or {}
                 value["attempts"] = prev.get("attempts", 0) + 1
@@ -537,7 +566,12 @@ def run_cli(cfg, st: dict, kind: str, reqs: list[tuple[str, str, str, dict | Non
             cache_put(cfg, kind, key, tidy(value))
             done += 1
     log.info("subscription: answered %d/%d %s requests", done, len(reqs), kind)
+    if done:
+        claude_gate.available(source)
     if limit:
+        kind_ = limit.args[0] if limit.args and limit.args[0] in claude_gate.RETRY_MIN else "usage limit"
+        if limit.args[:1] != ("skipped",):
+            claude_gate.unavailable(kind_, limit.args[-1] if limit.args else "", source)
         raise limit
     return done
 

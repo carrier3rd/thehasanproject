@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import claude_gate  # noqa: E402
 from common import P, get_logger, load_config, replace_file  # noqa: E402
 
 DEFAULTS = {"model": "claude-opus-5-5", "effort": "high", "claude_bin": "claude", "timeout_s": 1800,
@@ -106,14 +107,27 @@ def ask(text: str, st: dict) -> dict:
     args = [exe, "-p", "--model", st["model"], "--effort", st["effort"], "--output-format", "json",
             "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands", "--setting-sources", "",
             "--tools", "", "--system-prompt", SYSTEM, "--json-schema", json.dumps(SCHEMA)]
-    p = subprocess.run(args, input=text, capture_output=True, text=True, encoding="utf-8", env=env,
-                       cwd=tempfile.gettempdir(), timeout=st["timeout_s"])
+    try:
+        p = subprocess.run(args, input=text, capture_output=True, text=True, encoding="utf-8", env=env,
+                           cwd=tempfile.gettempdir(), timeout=st["timeout_s"])
+    except OSError as e:                           # the CLI is gone or can't start
+        claude_gate.unavailable("missing", f"claude could not start: {e}", "latest.py")
+        raise claude_gate.Unavailable(f"claude could not start: {e}")
     try:
         out = json.loads(p.stdout)
     except json.JSONDecodeError:
+        why = claude_gate.classify(p.stderr or p.stdout)
+        if why in ("usage limit", "logged out", "outage"):
+            claude_gate.unavailable(why, (p.stderr or p.stdout)[:300], "latest.py")
+            raise claude_gate.Unavailable(f"{why}: {(p.stderr or p.stdout).strip()[:200]}")
         raise RuntimeError(f"claude exited {p.returncode}: {(p.stderr or p.stdout)[:300]}")
     if out.get("is_error") or not isinstance(out.get("structured_output"), dict):
+        why = claude_gate.classify(out.get("result"), out.get("api_error_status")) if out.get("is_error") else None
+        if why in ("usage limit", "logged out", "outage"):
+            claude_gate.unavailable(why, str(out.get("result")), "latest.py")
+            raise claude_gate.Unavailable(f"{why}: {str(out.get('result'))[:200]}")
         raise RuntimeError(f"claude returned no answer: {str(out.get('result'))[:300]}")
+    claude_gate.available("latest.py")
     return out["structured_output"]
 
 
@@ -185,8 +199,18 @@ def build(cfg: dict, vid: str | None, force: bool) -> int:
             section = old
     if section is None:
         t0 = time.time()
+        # Claude unavailable (claude_gate.py): the home page keeps the last section it has, and /api/status says the
+        # newest stream's summary is pending. Not a failure of the hourly run, so exit 0.
+        why = claude_gate.blocked("latest.py")
+        if why:
+            print(f"latest.py: {vid}: {why}; the home page keeps its current section")
+            return 0
         log.info("%s: asking %s for the segments (%d transcript lines)", vid, st["model"], len(turns))
-        ans = ask(text, st)
+        try:
+            ans = ask(text, st)
+        except claude_gate.Unavailable as e:
+            log.warning("%s: Claude unavailable (%s); the home page keeps its current section, retried later", vid, e)
+            return 0
         section, dropped = check(meta, turns, ans)
         for d in dropped:
             log.warning("%s: dropped %s", vid, d)

@@ -187,6 +187,9 @@ def test_usage_limit_pauses_and_busy_steps_aside(feat):
         assert "busy" in features.run(cfg)["stopped"]
     held.close()
     fake.limit = False
+    import claude_gate                    # the shared Claude state holds Claude steps off until its retry time...
+    assert claude_gate.read()["available"] is False and features.run(cfg)["stopped"] == "usage limit"
+    claude_gate._write({"available": True})   # ...then (as if an hour had passed) the next run carries on
     assert features.run(cfg)["stopped"] is None
 
 

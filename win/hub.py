@@ -8,6 +8,7 @@ the laptop's downloads and live chat and pushed public.db back); that evening ev
 The laptop keeps its copy of the data as it was on Nov 26 and runs nothing for the archive.
 
   python win/hub.py run [--force]   download new streams, then rebuild and publish when something new arrived
+                                    (first, once a week, the safe yt-dlp update: win/ytdlp_update.py)
   python win/hub.py features        the nightly features job (Spotlight, Chat vs Hasan, Receipts, quiz)
   python win/hub.py reel            fact-checks + reel for the week in progress, so every new stream is screened and
                                     fact-checked soon after it is published, the newest day first (level 3.5)
@@ -299,8 +300,24 @@ def publish(st: dict, sig: str) -> int:
     return 0
 
 
+def ytdlp_update() -> None:
+    """The weekly yt-dlp update (win/ytdlp_update.py), before the downloads so it never replaces yt-dlp mid-download.
+    The smoke test lists the first configured source and reads its newest video. Never stops the run."""
+    try:
+        import ytdlp_update as yu
+        if not yu.due(ROOT / ".venv"):
+            return
+        sys.path.insert(0, str(ROOT / "pipeline"))
+        from common import load_config
+        urls = [u for u in (load_config().get("sources") or [])[:1] if u]
+        step("win/ytdlp_update.py", *[a for u in urls for a in ("--url", u)])
+    except Exception as e:  # noqa: BLE001
+        say(f"!!! yt-dlp update check: {e}")
+
+
 def run(force: bool) -> int:
     st = load_state()
+    ytdlp_update()
     downloads()
     sig = signature()
     new = force or st.get("published_sig") != sig

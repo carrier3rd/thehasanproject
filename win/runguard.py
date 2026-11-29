@@ -46,6 +46,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import runlog  # noqa: E402
+import upkeep  # noqa: E402  disk space, backups, Claude, Tailscale, yt-dlp, log size (win/upkeep.py)
 
 HUB = Path(__file__).resolve().parent.parent
 CAP = 3                                    # restarts per job per day
@@ -69,6 +70,8 @@ RESULTS = {0: "finished OK", 267014: "ended by Task Scheduler: its time limit wa
 # scheduled run within this many minutes continues it, so no restart. window: restarts only between these local times.
 # same_day: a restart on a later day would pull a different date range, so only the same day. short: frequent job,
 # repeated failures are folded into one entry and it is never restarted. probes: what "how far it got" shows.
+# claude: its main work needs Claude (claude -p); while the shared Claude state (pipeline/claude_gate.py) says Claude
+# is unavailable, a failed run is left to its next scheduled run instead of restarted (a restart would only skip again).
 JOBS = {
     "hub-publish": dict(
         name="VOD hub publish", tasks=["VOD hub publish"], resumable=True, auto=False, short=True,
@@ -76,22 +79,22 @@ JOBS = {
             "and replace public.db in one move, the backup runs when it is due. By hand: Start-ScheduledTask 'VOD hub publish'.",
         probes=[{"log": "{hub}/logs/hub-{date}.log", "label": "hub log (shared by the VOD jobs)"}]),
     "hub-reel": dict(
-        name="VOD reel (fact-checks, hourly)", tasks=["VOD reel"], resumable=True, auto=False, short=True,
+        name="VOD reel (fact-checks, hourly)", tasks=["VOD reel"], resumable=True, auto=False, short=True, claude=True,
         how="hourly; every claude -p result is cached per stream window and claim, so the next run continues where it "
             "stopped. By hand: Start-ScheduledTask 'VOD reel'.",
         probes=[{"json": "{hub}/reels/lowfill.json", "keys": ["updated", "checked", "remaining", "last_result"]}]),
     "hub-reel-backfill": dict(
-        name="VOD reel backfill", tasks=["VOD reel backfill"], resumable=True, auto=True,
+        name="VOD reel backfill", tasks=["VOD reel backfill"], resumable=True, auto=True, claude=True,
         how="reel.py weekly: results cached per window and claim, a rerun continues from the cache. By hand: "
             "Start-ScheduledTask 'VOD reel backfill'.",
         probes=[{"log": "{hub}/logs/hub-{date}.log", "label": "hub log (shared by the VOD jobs)"}]),
     "hub-features": dict(
-        name="VOD features", tasks=["VOD features"], resumable=True, auto=True,
+        name="VOD features", tasks=["VOD features"], resumable=True, auto=True, claude=True,
         how="features.py run rebuilds the derived feature files (not research data) from the archive; a rerun redoes "
             "it. By hand: Start-ScheduledTask 'VOD features'.",
         probes=[{"newest": "{hub}/features/*.json"}]),
     "hub-chatflags": dict(
-        name="VOD chatflags", tasks=["VOD chatflags"], resumable=True, auto=True,
+        name="VOD chatflags", tasks=["VOD chatflags"], resumable=True, auto=True, claude=True,
         how="chatflags.py run + verify: cached per message window, newest day first; a rerun continues. By hand: "
             "Start-ScheduledTask 'VOD chatflags'.",
         probes=[{"log": "{hub}/logs/hub-{date}.log", "label": "hub log (shared by the VOD jobs)"}]),
@@ -132,7 +135,7 @@ JOBS = {
         probes=[{"log": "~/socialscope_data/botfinds-weekly_pc.out"}]),
     "ss-glossary-defs": dict(
         name="socialscope glossary definitions", tasks=["socialscope glossary definitions"], resumable=True,
-        auto=True,
+        auto=True, claude=True,
         how="define_pending.py merges new definitions into glossary_definitions.json (kept entries unchanged, atomic "
             "write); a rerun defines the terms still pending. By hand: Start-ScheduledTask 'socialscope glossary definitions'.",
         probes=[{"log": "~/socialscope_data/glossary-defs_pc.out"}]),
@@ -698,6 +701,11 @@ class Guard:
             return "scheduled", "a run of it is going now and continues the work"
         if stop_active:
             return "wait", "a planned shutdown is pending; resumed after the boot"
+        if info.get("claude"):
+            cs = self.claude_state()
+            if not cs.get("available", True):
+                return "wait", (f"Claude is unavailable since {str(cs.get('since'))[:16].replace('T', ' ')} "
+                                f"({cs.get('kind')}): not restarted; its next scheduled run tries again")
         if info.get("same_day") and (e.get("started") or "")[:10] != today:
             return "flag", "a rerun on a later day would pull a different date range: left to its next weekly run"
         nxt = min([t["next"] for t in group if t["next"]], default=None)
@@ -756,6 +764,33 @@ class Guard:
                     self.say(e, why)
                 e["state"] = state
 
+    # -- upkeep: disk space, backups, Claude, Tailscale, yt-dlp, log size (win/upkeep.py)
+    def claude_state(self) -> dict:
+        try:
+            return upkeep._gate().read()
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def upkeep(self, checks: list[dict] | None = None):
+        """Run the upkeep checks; a problem opens a warning entry (one per check), closed when it is gone."""
+        try:
+            self.checks = checks if checks is not None else upkeep.run_all(self.st, self.now, self.d)
+        except Exception as e:  # noqa: BLE001
+            self.checks = [upkeep.check("upkeep", "Upkeep checks", f"failed: {e}")]
+        for c in self.checks:
+            job = f"upkeep:{c['key']}"
+            e = next((x for x in self.entries if x["job"] == job and x["state"] != "done"), None)
+            if c["warn"] and e is None:
+                self.entries.append({"id": f"{dt.datetime.fromtimestamp(self.now):%Y%m%d-%H%M%S}-u{len(self.entries)}",
+                                     "job": job, "name": c["label"], "kind": "warning", "upkeep": True,
+                                     "task": None, "started": None, "detected": runlog.iso(self.now), "state": "open",
+                                     "actions": [], "outcome": None, "reason": c["warn"], "progress": None})
+            elif c["warn"]:
+                e["reason"], e["last_seen"] = c["warn"], runlog.iso(self.now)
+            elif e is not None:
+                e["state"] = "done"
+                e["outcome"] = f"fine again at {runlog.iso(self.now)[:16].replace('T', ' ')}: {c['text']}"
+
     # -- one pass
     def watch(self, tasks: dict, events: list, boot: float) -> dict:
         self.tasks = tasks
@@ -785,6 +820,7 @@ class Guard:
                         e["state"] = "open"
                     e["boot"] = runlog.iso(boot)
         self.heartbeats()
+        self.upkeep()
         self.act(bool(stop_req))
         self.st["boot"] = boot
         self.st["last_pass"] = self.now
@@ -821,6 +857,13 @@ class Guard:
         lines.append("")
         for e in sorted(self.entries, key=lambda e: e.get("detected") or "", reverse=True)[:120]:
             st, sp = parse_t(e.get("started")), parse_t(e.get("stopped"))
+            if e["kind"] == "warning" and e.get("upkeep"):
+                lines += [f"## {e['detected'][:16].replace('T', ' ')} - upkeep warning: {e['name']}", "",
+                          f"- {e['reason']}"]
+                if e.get("last_seen") and e["state"] != "done":
+                    lines.append(f"- Still true at {e['last_seen'][:16].replace('T', ' ')}")
+                lines += [f"- Outcome: {e.get('outcome') or 'still open'}", ""]
+                continue
             if e["kind"] == "warning":
                 lines += [f"## {e['detected'][:16].replace('T', ' ')} - warning: {e['name']}", "",
                           f"- {e['reason']}", f"- Progress then: {progress_text(e.get('progress'))}",
@@ -875,10 +918,23 @@ class Guard:
             lines.append(f"  - {progress_text(self.st['hb'].get(job, {}).get('progress'))}")
         if not getattr(self, "running", {}):
             lines.append("- nothing")
+        checks = getattr(self, "checks", None) or []
+        cl = next((c for c in checks if c["key"] == "claude"), None)
+        if cl:
+            lines += ["", f"## Claude: {cl['text']}"]
+            if not self.claude_state().get("available", True):
+                lines.append("- Paused while it is unavailable: fact-checks and the weekly reel, the home page's "
+                             "latest-stream summary, Spotlight/Receipts/Chat vs Hasan, the chat check, the DGG glossary "
+                             "definitions. Everything else keeps running. AUTONOMY.md says what to do.")
         lines += ["", "## Always-on programs (keep_running)"]
         for dm in daemons_status(self.tasks):
             lines.append(f"- {dm['name']}: {'running' if dm['running'] else 'STOPPED'}"
                          + (f", program since {dm['program_since']}" if dm.get("program_since") else ""))
+        rest = [c for c in checks if c["key"] != "claude"]
+        if rest:
+            lines += ["", "## Upkeep"]
+            for c in rest:
+                lines.append(f"- {c['label']}: {c['text']}" + (" **(warning)**" if c["warn"] else ""))
         open_ = [e for e in self.entries if e["state"] != "done" and e["kind"] != "warning"]
         lines += ["", f"## Open half runs: {len(open_)} (details in HALF-RUNS.md)"]
         for e in open_:

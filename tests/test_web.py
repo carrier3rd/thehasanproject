@@ -233,8 +233,8 @@ def test_status_reports_what_is_current(apps, project):
     assert st["newest_stream"]["upload_date"] and st["published"]
     keys = {x["key"]: x for x in st["items"]}
     assert keys["streams"]["state"] == "current" and keys["streams"]["through"] == st["newest_stream"]["upload_date"]
-    assert all(x["state"] in ("current", "working", "snapshot") for x in st["items"])
-    assert st["behind"] == sum(1 for x in st["items"] if x["state"] == "working")
+    assert all(x["state"] in ("current", "working", "snapshot", "paused") for x in st["items"])
+    assert st["behind"] == sum(1 for x in st["items"] if x["state"] in ("working", "paused"))
     assert pub.get("/about.html").status_code == 200
 
 

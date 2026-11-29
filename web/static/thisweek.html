@@ -539,7 +539,10 @@ async function loadChecks(latestDay) {
   $('#checks-when').textContent = `Fact-checks · ${dayLabel(day)}`;
   $('#checks-h').textContent = `What he got wrong on ${plainDay(day)}`;
   if (!fs.length) {
-    $('#checks-lede').textContent = 'This stream is still being fact-checked. Checks usually appear within a few hours of the stream going up.';
+    // the automatic checks can be paused (Claude unavailable): then don't promise "within a few hours"
+    const st = await getJSON('/api/status').catch(() => ({}));
+    $('#checks-lede').textContent = st.paused_since ? 'Fact-checks for this stream are pending.' :
+      'This stream is still being fact-checked. Checks usually appear within a few hours of the stream going up.';
     $('#checks-nov25').replaceChildren(); $('#checks-right').replaceChildren();
     return;
   }

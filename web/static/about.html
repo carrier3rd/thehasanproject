@@ -25,7 +25,7 @@
 </main>
 <script src="common.js?v=2026112702"></script>
 <script>
-const STATE = { current: 'Current', working: 'Catching up', snapshot: 'One-off report' };
+const STATE = { current: 'Current', working: 'Catching up', paused: 'Pending', snapshot: 'One-off report' };
 api('/api/status').then(st => {
   $('#statusbox').replaceChildren(el('table', { class: 'status' },
     el('thead', {}, el('tr', {}, ...['Section', 'Status', 'Covers streams through', 'Last updated', ''].map(t => el('th', { text: t })))),

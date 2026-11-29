@@ -15,6 +15,12 @@ sys.path.insert(0, str(REPO / "pipeline"))
 START = 1793500000  # stream start of the Twitch VOD (unix)
 
 
+@pytest.fixture(autouse=True)
+def _claude_state(tmp_path_factory, monkeypatch):
+    """Every test gets its own shared Claude state (claude_gate.py), never the machine's job-status/claude.json."""
+    monkeypatch.setenv("CLAUDE_STATE_FILE", str(tmp_path_factory.mktemp("claude") / "claude.json"))
+
+
 def seg(start, end, speaker, text, raw=None, score=0.8):
     return {"start": start, "end": end, "speaker_raw": raw or f"c000:{speaker}", "speaker": speaker, "score": score,
             "text": text, "words": []}

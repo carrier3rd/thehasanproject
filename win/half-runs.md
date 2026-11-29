@@ -152,6 +152,42 @@ python win\runguard.py record --job hub-reddit --started "2026-11-27 01:04" --re
 `record` adds a half run you found yourself; with `--outcome` the entry is closed. The job keys are the keys of
 `JOBS` in `win/runguard.py`.
 
+## When Claude is unavailable (added 2026-11-28)
+
+The Claude steps (fact-checks and the reel, `latest.py`, features, the chat check, report tags, and the DGG glossary
+definitions in dgg-chat-site) share one state file, `claude.json` in the status folder (`pipeline/claude_gate.py`;
+dgg-chat-site has a copy at `site/claude_gate.py`). A call that fails because the login is out of usage, logged
+out, the CLI is missing, or Anthropic has an outage writes "unavailable since ...". While that holds:
+
+- every Claude step skips its Claude work with one log line and exits 0, and the rest of its job still runs (the
+  features job still publishes its free parts; the hourly hub run still downloads, builds, publishes and backs up);
+- once an hour (30 minutes after an outage) one step is let through to try again; the first success clears the state;
+- nothing is cached as a failed attempt, so no fact-check is dropped for having "failed twice" during an outage;
+- the watchdog does not restart the Claude jobs (`claude=True` in `JOBS`): their next scheduled run tries again;
+- `NOW.md` shows a "Claude:" line, and after 6 hours a warning is opened in `HALF-RUNS.md`;
+- `/api/status` marks the Claude-written sections "Pending" (never the error text), and the landing page says the
+  newest stream's fact-checks are pending instead of "within a few hours".
+
+`python pipeline/claude_gate.py` prints the state; `python pipeline/claude_gate.py clear` forgets it (the next Claude
+step then tries at once, for example right after logging in again).
+
+## Upkeep checks (added 2026-11-28)
+
+Every pass also runs `win/upkeep.py`. Its results are the "Upkeep" list in `NOW.md`; a problem opens an "upkeep
+warning" entry in `HALF-RUNS.md`, closed by itself when it is gone:
+
+| Check | Warns when |
+|---|---|
+| Disk (each drive the jobs write to) | under 15% or 30 GB free, or full within 21 days at the last 7 days' growth (shown as "full in about N days") |
+| Backup | no good backup for 2 days (`logs/backup-status.json`) |
+| Claude | unavailable for 6 hours |
+| Tailscale key | this machine's key expires within 30 days (read once a day) |
+| yt-dlp | the weekly update was rolled back (`win/ytdlp_update.py`, state in `ytdlp-update.json`) |
+
+It also keeps the job logs bounded: `~/socialscope_data/*.out|*.log`, `logs/*.log` here and `~/vod-archive/logs/*.log`
+move to `NAME.1` past 20 MB (one old copy kept); dated `logs/hub-YYYY-MM-DD.log` files are deleted after 120 days.
+The always-on programs' logs rotate themselves at a restart once over 50 MB (`keep_running.py`).
+
 ## Adding a job
 
 1. Add an entry to `JOBS` in `win/runguard.py`, with its tasks, whether it is resumable, whether it may be restarted
