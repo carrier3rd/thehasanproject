@@ -141,6 +141,25 @@ def available(source: str, now: float | None = None) -> None:
     _write(out)
 
 
+def token_file() -> Path:
+    return Path(os.environ.get("CLAUDE_TOKEN_FILE") or Path.home() / ".config" / "claude-code" / "oauth-token")
+
+
+def login_env(env: dict) -> dict:
+    """The environment for a `claude -p` child, with the long-lived login token if one is saved.
+
+    The ordinary login (`claude` then /login) lasts about 30 days and then needs a person at a browser. A token from
+    `claude setup-token` lasts a year: save it (one line) in ~/.config/claude-code/oauth-token and every Claude step
+    uses it (CLAUDE_CODE_OAUTH_TOKEN). An empty or missing file means: use the ordinary login."""
+    try:
+        tok = token_file().read_text(encoding="utf-8").strip()
+    except OSError:
+        tok = ""
+    if tok and not env.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = tok
+    return env
+
+
 def find_cli(name: str = "claude") -> str | None:
     """Full path of the claude CLI, or None. Looks in ~/.local/bin (where its installer puts it) and PATH."""
     return shutil.which(name, path=str(Path.home() / ".local" / "bin") + os.pathsep + os.environ.get("PATH", ""))

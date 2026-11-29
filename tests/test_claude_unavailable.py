@@ -232,3 +232,19 @@ def test_site_says_pending_instead_of_catching_up(project):
     assert "secret detail" not in json.dumps(st) and "logged out" not in json.dumps(st)   # never the error text
     assert st["behind"] == sum(1 for x in st["items"] if x["state"] in ("working", "paused"))
     assert "Fact-checks for this stream are pending" in pub.get("/thisweek.html").text
+
+
+def test_a_saved_year_long_token_is_passed_to_claude(sub, monkeypatch, tmp_path):
+    _, cfg = sub
+    seen = []
+    monkeypatch.setattr("subprocess.run", lambda args, env=None, **k: seen.append(env) or Proc(LOGGED_OUT))
+    with pytest.raises(reel.UsageLimit):
+        reel.run_cli(cfg, {**reel.settings(cfg), "cli_workers": 1}, "screen", REQS[:1])
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in seen[-1]                       # none saved: the ordinary login
+    tok = tmp_path / "tok"
+    tok.write_text("sk-ant-oat01-test\n")
+    monkeypatch.setenv("CLAUDE_TOKEN_FILE", str(tok))
+    claude_gate._write({"available": True})
+    with pytest.raises(reel.UsageLimit):
+        reel.run_cli(cfg, {**reel.settings(cfg), "cli_workers": 1}, "screen", REQS[:1])
+    assert seen[-1]["CLAUDE_CODE_OAUTH_TOKEN"] == "sk-ant-oat01-test" and "ANTHROPIC_API_KEY" not in seen[-1]

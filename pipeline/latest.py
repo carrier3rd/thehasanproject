@@ -102,6 +102,7 @@ def ask(text: str, st: dict) -> dict:
            if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
                         "CLAUDE_CODE_USE_VERTEX", "ANTHROPIC_MODEL")}
     env["PATH"] = str(Path.home() / ".local" / "bin") + os.pathsep + env.get("PATH", "")
+    claude_gate.login_env(env)             # the year-long token from `claude setup-token`, if saved
     # full path: Windows looks a bare name up in this process's PATH, not env's (failed in a scheduled task, Nov 27 2026)
     exe = shutil.which(st["claude_bin"], path=env["PATH"]) or st["claude_bin"]
     args = [exe, "-p", "--model", st["model"], "--effort", st["effort"], "--output-format", "json",

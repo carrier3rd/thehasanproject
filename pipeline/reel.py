@@ -436,7 +436,7 @@ def cli_env() -> dict:
                         "CLAUDE_CODE_USE_VERTEX", "ANTHROPIC_MODEL")}
     import os as _os
     env["PATH"] = str(Path.home() / ".local" / "bin") + _os.pathsep + env.get("PATH", _os.defpath)
-    return env
+    return claude_gate.login_env(env)      # the year-long token from `claude setup-token`, if saved
 
 
 def claude_exe(name: str) -> str:

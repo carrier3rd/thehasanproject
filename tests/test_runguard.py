@@ -514,3 +514,17 @@ def test_machine_without_backup_or_claude_jobs_skips_those_checks(w, monkeypatch
     assert seen == {"backups": False, "claude_jobs": False}           # the GPU PC
     w.watch(T0 + 900, [task("VOD hub publish"), task("VOD reel")])
     assert seen == {"backups": True, "claude_jobs": True}             # the server
+
+
+def test_claude_login_expiry(tmp_path, monkeypatch):
+    creds = tmp_path / "creds.json"
+    creds.write_text(json.dumps({"claudeAiOauth": {"accessToken": "secret", "refreshTokenExpiresAt": (T0 + 10 * 86400) * 1000}}))
+    [c] = upkeep.claude_login(T0, creds=creds)
+    assert c["warn"] and "setup-token" in c["warn"] and "in 10 days" in c["text"] and "secret" not in json.dumps(c)
+    creds.write_text(json.dumps({"claudeAiOauth": {"refreshTokenExpiresAt": (T0 + 40 * 86400) * 1000}}))
+    assert upkeep.claude_login(T0, creds=creds)[0]["warn"] is None
+    tok = tmp_path / "tok"
+    tok.write_text("x")
+    monkeypatch.setenv("CLAUDE_TOKEN_FILE", str(tok))
+    [c] = upkeep.claude_login(T0, creds=tmp_path / "none.json")
+    assert c["warn"] is None and "long-lived token" in c["text"]

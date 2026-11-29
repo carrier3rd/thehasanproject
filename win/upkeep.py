@@ -9,6 +9,8 @@ AUTONOMY.md in the private repo.
     30 GB free, or when it would be full within 21 days.
   - backup: the last good encrypted backup (logs/backup-status.json). Warns after 2 days without one.
   - claude: the shared "is Claude available?" state (pipeline/claude_gate.py). Warns after 6 hours unavailable.
+    claude-login: when the login the jobs use runs out (about 30 days after signing in, unless a year-long token
+    from `claude setup-token` is saved). Warns 14 days before.
   - tailscale: this machine's key expiry (`tailscale status --json`, once a day). Warns 30 days before.
   - yt-dlp: the weekly update (win/ytdlp_update.py). Warns when the last update was rolled back or the test failed.
   - logs: job logs that only grow are moved to NAME.1 past 20 MB (one old copy kept), dated hub logs are deleted
@@ -34,6 +36,7 @@ DISK_MIN_FRAC, DISK_MIN_BYTES, DISK_DAYS = 0.15, 30e9, 21
 DISK_EVERY_S, DISK_KEEP_S, DISK_SPAN_S = 3600, 30 * 86400, 7 * 86400
 BACKUP_MAX_S = 2 * 86400
 CLAUDE_WARN_S = 6 * 3600
+CLAUDE_LOGIN_WARN_DAYS = 14
 TAILSCALE_EVERY_S, TAILSCALE_WARN_DAYS = 86400, 30
 TAILSCALE = r"C:\Program Files\Tailscale\tailscale.exe"
 LOG_MAX = 20 << 20
@@ -154,7 +157,36 @@ def claude(now: float, gate=None) -> list[dict]:
         warn = (f"Claude has been unavailable since {d['since'][:16].replace('T', ' ')} ({d.get('kind')}: "
                 f"{str(d.get('detail'))[:150]}). Fact-checks, summaries and glossary definitions are paused; "
                 "everything else runs. AUTONOMY.md: 'Claude stopped working'.")
-    return [check("claude", "Claude (claude -p)", text, warn)]
+    return [check("claude", "Claude (claude -p)", text, warn)] + claude_login(now, gate)
+
+
+def claude_login(now: float, gate=None, creds: Path | None = None) -> list[dict]:
+    """When the jobs' Claude login runs out. Only expiry times are read from the credentials file, never a token."""
+    gate = gate or _gate()
+    tf = gate.token_file()
+    try:
+        has_token = bool(tf.read_text(encoding="utf-8").strip())
+    except OSError:
+        has_token = False
+    if has_token:
+        return [check("claude-login", "Claude login", f"long-lived token from `claude setup-token` in {tf} "
+                      "(valid about a year from when it was made)")]
+    p = creds or HOME / ".claude" / ".credentials.json"
+    try:
+        o = json.loads(p.read_text(encoding="utf-8")).get("claudeAiOauth") or {}
+    except (OSError, ValueError):
+        return [check("claude-login", "Claude login", "no saved login found")]
+    exp = o.get("refreshTokenExpiresAt")
+    if not isinstance(exp, (int, float)):
+        return [check("claude-login", "Claude login", "ordinary login (expiry not recorded)")]
+    exp = exp / 1000 if exp > 1e11 else exp
+    days = (exp - now) / 86400
+    text = f"ordinary login, needs signing in again by {when(exp)} (in {days:,.0f} days)"
+    warn = None
+    if days < CLAUDE_LOGIN_WARN_DAYS:
+        warn = (f"the Claude login the jobs use runs out {when(exp)} (in {days:,.0f} days). Make a year-long token "
+                "with `claude setup-token` and save it in " + str(tf) + ". AUTONOMY.md: 'Claude login'.")
+    return [check("claude-login", "Claude login", text, warn)]
 
 
 # ---------------------------------------------------------------- Tailscale

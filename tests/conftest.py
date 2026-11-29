@@ -18,7 +18,10 @@ START = 1793500000  # stream start of the Twitch VOD (unix)
 @pytest.fixture(autouse=True)
 def _claude_state(tmp_path_factory, monkeypatch):
     """Every test gets its own shared Claude state (claude_gate.py), never the machine's job-status/claude.json."""
-    monkeypatch.setenv("CLAUDE_STATE_FILE", str(tmp_path_factory.mktemp("claude") / "claude.json"))
+    d = tmp_path_factory.mktemp("claude")
+    monkeypatch.setenv("CLAUDE_STATE_FILE", str(d / "claude.json"))
+    monkeypatch.setenv("CLAUDE_TOKEN_FILE", str(d / "no-token"))      # never the machine's saved login token
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
 
 
 def seg(start, end, speaker, text, raw=None, score=0.8):
