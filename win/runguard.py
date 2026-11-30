@@ -116,6 +116,14 @@ JOBS = {
             "Start-ScheduledTask 'VOD reddit pull' (same work as the one-off comments backfill).",
         probes=[{"newest": "~/socialscope_data/reddit_pulls/broad/*/*.jsonl", "label": "file being pulled"},
                 {"count": "~/socialscope_data/reddit_pulls/broad/*/*.zip", "label": "finished files"}]),
+    "hub-reddit-daily": dict(
+        name="VOD Reddit daily pull (the week so far)", tasks=["VOD reddit daily"], resumable=True, auto=True,
+        same_day=True,
+        how="reddit_pull.py --daily: the unfinished week through yesterday, started from the previous daily file; a "
+            "rerun the same day continues the .jsonl after its newest record (the next day pulls a longer range, so "
+            "no restart then). By hand: Start-ScheduledTask 'VOD reddit daily'.",
+        probes=[{"newest": "~/socialscope_data/reddit_pulls/broad/*/*.jsonl", "label": "file being pulled"},
+                {"count": "~/socialscope_data/reddit_pulls/broad/*/*.zip", "label": "finished files"}]),
     "hub-update": dict(
         name="VOD update (git pull)", tasks=["VOD update"], resumable=True, auto=False, short=True,
         how="every 10 minutes; the next run pulls again.", probes=[]),

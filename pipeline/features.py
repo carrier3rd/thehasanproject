@@ -1345,13 +1345,19 @@ def vol_numbers(v: dict) -> dict:
 
 
 def check_blindspots(cfg, st: dict, con, stories: dict, cands: dict[str, dict], aired: dict[str, list[tuple]],
-                     run_claude: bool = True, posts_by: dict | None = None, threads=None) -> dict[str, dict]:
+                     run_claude: bool = True, posts_by: dict | None = None, threads=None,
+                     waiting: set[str] = frozenset(), today: dt.date | None = None) -> dict[str, dict]:
     """For each plain-blindspot candidate (sid -> {"days": compared days, "mins": his minutes per day}): which matched
     broad posts and which transcript hits are really about the story, and the verdict under the owner's rules
     (volume() on the posts Claude confirmed; at most 2 confirmed mentions on the compared days and 6 overall).
     Status 'blindspot', 'late' (he covered it substantively, but more than 3 days after it peaked on Reddit),
     'rejected', or 'pending' (not all checked yet: no badge until it is). Answers are cached per post batch and per
-    transcript hit, so a night with nothing new asks Claude nothing."""
+    transcript hit, so a night with nothing new asks Claude nothing.
+    A blindspot settles by the owner's 3-day rule (Nov 30, for the daily Reddit pull): only once the late window has
+    passed (today is after the peak + late_after_days) and every stream day up to then is transcribed (`waiting`:
+    untranscribed_days). Until then it stays 'pending' with the day it settles; 'rejected' and 'late' are decided as
+    soon as the evidence decides them."""
+    today = today or dt.date.today()
     ledger_p = work_dir(cfg) / "blindspot_lines.json"
     ledger = load_json(ledger_p, {})
     budget = st["blindspot_max_requests"] if run_claude else 0
@@ -1499,7 +1505,16 @@ def check_blindspots(cfg, st: dict, con, stories: dict, cands: dict[str, dict], 
             res["reason"] = (f"it came up on stream: {len(found)} transcript lines about this story ({on} on the "
                              f"compared days; limits {lim_on} and {lim_all})")
         else:
-            res["status"] = "blindspot"
+            settle = (dt.date.fromisoformat(late_from) + dt.timedelta(days=1)).isoformat()
+            gaps = sorted(d for d in waiting if min(days) <= d <= late_from)
+            res["settles"] = settle
+            if today.isoformat() < settle or gaps:
+                bits = [f"settles on {settle} ({st['late_after_days']} days after its Reddit peak on {peak})"]
+                if gaps:
+                    bits.append(f"waiting for the transcript of the stream on {', '.join(gaps)}")
+                res["reason"] = "; ".join(bits)
+            else:
+                res["status"] = "blindspot"
         if res["status"] in ("blindspot", "late"):      # on the days the posts about it appeared: what the card names
             res["chat"] = chat_mentions(cfg, con, s, set(per_day) or days)
     return results
@@ -1521,11 +1536,63 @@ def publish_receipts(cfg, queue: dict | None = None) -> int:
     return len(items)
 
 
-def stream_days(con) -> dict[str, float]:
-    """Hours streamed per day (the archive's streams), so 'he did not talk about it' only counts days he was live."""
+def untranscribed_days(cfg, con, today: dt.date | None = None) -> set[str]:
+    """Days with a stream that has no transcript yet: listed in logs/inventory.tsv (live, just ended, waiting for its
+    download) or downloaded into data/audio, but not transcribed. A Twitch VOD whose YouTube copy is transcribed counts
+    as transcribed. Such a day is not a compared day at all (stream_days leaves it out) and a blindspot that depends on
+    it waits (check_blindspots): the 02:30 build often runs before the night's transcription lands, and a day with 0
+    minutes because the transcript is missing must never read as a day he skipped the story."""
+    from common import read_tsv
+    audio, tdir = P(cfg, "audio"), P(cfg, "transcripts")
+    known = {r["id"]: day(r["upload_date"]) for r in con.execute("SELECT id, upload_date FROM videos") if r["upload_date"]}
+    have = set(known) | {p.stem for p in tdir.glob("*.json") if "." not in p.stem}
+    for vid in list(have):
+        mp = audio / f"{vid}.meta.json"
+        try:
+            tw = json.loads(mp.read_text(encoding="utf-8")).get("twitch_vod_id") if mp.exists() else None
+        except (OSError, ValueError):
+            tw = None
+        if tw:
+            have.add(f"v{str(tw).lstrip('v')}")
+    out: set[str] = set()
+    today = today or dt.date.today()
+    for r in read_tsv(P(cfg, "logs") / "inventory.tsv"):
+        if r.get("id") in have:
+            continue
+        d = r.get("date") or ""
+        if not d and str(r.get("timestamp") or "").isdigit():
+            d = dt.datetime.fromtimestamp(int(r["timestamp"]), dt.timezone.utc).strftime("%Y%m%d")
+        if d:
+            out.add(day(d))
+            continue
+        # no date yet (download.py looks it up): Twitch numbers rise over time, so it streamed on or after the day of
+        # the newest transcribed VOD with a lower number; every day from that one on waits
+        num = r["id"][1:] if r["id"][:1] == "v" else ""
+        older = [dd for v, dd in known.items()
+                 if num.isdigit() and v[:1] == "v" and v[1:].isdigit() and int(v[1:]) < int(num)]
+        if older:
+            d0 = dt.date.fromisoformat(max(older))
+            out |= {(d0 + dt.timedelta(days=i)).isoformat() for i in range((today - d0).days + 1)}
+    for p in audio.glob("*.info.json"):
+        vid = p.name.split(".")[0]
+        if vid in have:
+            continue
+        try:
+            d = json.loads(p.read_text(encoding="utf-8")).get("upload_date")
+        except (OSError, ValueError):
+            d = None
+        if d:
+            out.add(day(d))
+    return out
+
+
+def stream_days(con, waiting: set[str] = frozenset()) -> dict[str, float]:
+    """Hours streamed per day (the archive's streams), so 'he did not talk about it' only counts days he was live.
+    Only days whose streams are all transcribed: the days in `waiting` (untranscribed_days) are left out."""
     out: dict[str, float] = defaultdict(float)
     for r in con.execute("SELECT upload_date, duration FROM videos"):
-        out[day(r["upload_date"])] += (r["duration"] or 0) / 3600
+        if day(r["upload_date"]) not in waiting:
+            out[day(r["upload_date"])] += (r["duration"] or 0) / 3600
     return dict(out)
 
 
@@ -1578,7 +1645,8 @@ def evidence(r: dict, summary: dict, day_topics: dict, live: dict, sid: str) -> 
 def build_stories(cfg, st: dict, con, entries: list[dict], reddit: dict | None,
                   run_claude: bool = True) -> tuple[list[dict], dict]:
     state = stories_state(cfg)
-    live = stream_days(con)
+    waiting = untranscribed_days(cfg, con)
+    live = stream_days(con, waiting)
     orx, oby = orbit_matcher(st)
     said = hasan_mentions(con, state["stories"])
     by_story: dict[str, list[dict]] = defaultdict(list)
@@ -1719,7 +1787,7 @@ def build_stories(cfg, st: dict, con, entries: list[dict], reddit: dict | None,
     # up: no badge. Plain blindspots: the same limits, on the hits Claude confirmed are about the story.
     aired = aired_mentions(con, state["stories"], set(verify) | set(cands))
     by_id = {x["id"]: x for x in summaries}
-    checks = check_blindspots(cfg, st, con, state["stories"], cands, aired, run_claude, posts_by, threads)
+    checks = check_blindspots(cfg, st, con, state["stories"], cands, aired, run_claude, posts_by, threads, waiting)
     day_topics = topics_by_day(state, entries)
     for sid, r in checks.items():
         details[sid]["check"] = r
@@ -1810,7 +1878,8 @@ def publish(cfg, st: dict, con, entries: list[dict], reddit: dict | None, chatvs
     covered = sorted({d for days in (reddit or {}).get("totals", {}).values() for d in days})
     now = dt.datetime.now().isoformat(timespec="seconds")
     save_json(od / "stories.json", {"generated": now, "stories": stories, "timeline": timeline,
-                                    "reddit_days": covered, "groups": GROUPS, "stream_days": stream_days(con),
+                                    "reddit_days": covered, "groups": GROUPS,
+                                    "stream_days": stream_days(con, untranscribed_days(cfg, con)),
                                     "attention": attention(stories), "blocs": BLOCS,
                                     "orbit": [{k: o[k] for k in ("name", "group", "tie")} for o in orbit_list(st)]})
     # "Where he stood": every position he stated on a story, in order (documented, not judged; no approval needed:

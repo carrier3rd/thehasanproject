@@ -18,7 +18,8 @@ The laptop keeps its copy of the data as it was on Nov 26 and runs nothing for t
                                     then the lower-importance backfill of older streams in what is left of the hour
   python win/hub.py reel-backfill   reel.py weekly: the finished week, then one earlier week (level 4)
   python win/hub.py chatflags       the chat check behind the weekly trophies, newest stream first, then its second review
-  python win/hub.py reddit          the weekly Reddit pull for Spotlight
+  python win/hub.py reddit          the weekly Reddit pull for Spotlight (each finished Tuesday-to-Monday week, complete)
+  python win/hub.py reddit-daily    the daily Reddit pull: the week so far, through yesterday, before the features job
   python win/hub.py update          git pull; restart the site when its code changed, re-register tasks when they changed
 
 Every command but update is a run in the job ledger (win/runlog.py) with a time budget under its task's limit; the
@@ -84,7 +85,7 @@ def save_state(st: dict) -> None:
 # between pages, instead of being killed by Task Scheduler part-way through a file (2026-11-28, win/half-runs.md).
 RUNGUARD = {"run": ("hub-publish", 160), "publish-full": ("hub-publish-full", 160), "features": ("hub-features", 340), "reel": ("hub-reel", 340),
             "reel-backfill": ("hub-reel-backfill", 460), "chatflags": ("hub-chatflags", 340),
-            "reddit": ("hub-reddit", 340)}
+            "reddit": ("hub-reddit", 340), "reddit-daily": ("hub-reddit-daily", 220)}
 RUN = None                      # this run in the ledger (runlog.Run), set by main()
 STOPPED: list[str] = []         # why the run stopped early, and the steps it skipped
 SKIPPED: list[str] = []
@@ -284,6 +285,10 @@ def reddit() -> int:
     return 0 if step("pipeline/reddit_pull.py") else 1
 
 
+def reddit_daily() -> int:
+    return 0 if step("pipeline/reddit_pull.py", "--daily") else 1
+
+
 def publish_full() -> int:
     """The nightly safety net: public.db built from scratch from archive.db and swapped in, so anything an hourly
     incremental publish could ever have missed is gone within a day. publish.py holds one lock for both kinds, so
@@ -422,7 +427,7 @@ def run(force: bool) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", choices=["run", "publish-full", "features", "reel", "reel-backfill", "chatflags", "reddit",
-                                    "update"])
+                                    "reddit-daily", "update"])
     ap.add_argument("--force", action="store_true", help="rebuild and publish even if no files changed")
     a = ap.parse_args()
     if a.cmd == "update":                   # every 10 minutes: only speaks when something changed
@@ -443,7 +448,7 @@ def main() -> int:
         RUN = r.start()
     try:
         rc = {"features": features, "reel": reel, "reel-backfill": reel_backfill, "chatflags": chatflags, "reddit": reddit,
-              "publish-full": publish_full, "update": update}.get(a.cmd, lambda: run(a.force))()
+              "reddit-daily": reddit_daily, "publish-full": publish_full, "update": update}.get(a.cmd, lambda: run(a.force))()
     except Exception as e:
         say(f"!!! {e}")
         rc = 1

@@ -28,6 +28,9 @@ $Jobs = @(
   @("VOD reel backfill", @("win\hub.py", "reel-backfill"), (New-ScheduledTaskTrigger -Daily -At 11:30), 9, 8),
   # posts and comments of the broad subs for the blindspot feature
   @("VOD reddit pull",  @("win\hub.py", "reddit"),          (New-ScheduledTaskTrigger -Weekly -DaysOfWeek Tuesday -At 23:00), 7, 6),
+  # the week so far (Tuesday through yesterday), so the 02:30 features job sees yesterday's posts; the weekly pull
+  # above stays the complete pull of each finished week and replaces these partial files
+  @("VOD reddit daily", @("win\hub.py", "reddit-daily"),    (New-ScheduledTaskTrigger -Daily -At 01:45), 7, 4),
   # the chat check behind the weekly trophies, newest stream first (level 3.5; claude -p on the subscription)
   @("VOD chatflags",    @("win\hub.py", "chatflags"),       (New-ScheduledTaskTrigger -Daily -At 01:30), 8, 6),
   # git pull every 10 minutes; restarts the site only when its code changed (the old laptop's vod-update.timer)

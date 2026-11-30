@@ -100,6 +100,7 @@ restarted, and their repeated failures are folded into one entry ("seen N times"
 | VOD features (daily 02:30) | Yes. It rebuilds derived feature files (not research data). | Yes |
 | VOD chatflags (daily 01:30) | Yes. Cached per message window. | Yes |
 | VOD reddit pull (weekly) and the one-off comments backfill | Yes. Each Arctic Shift page is appended to the week's `.jsonl`, which is zipped when complete. A rerun drops a half-written last line and continues after the newest record. Through hub.py it stops itself 20 minutes before its time limit. | Yes, through "VOD reddit pull" (the same work, wrapped, with the budget) |
+| VOD reddit daily (the week so far, 01:45) | Yes. The same `.jsonl` resume as the weekly pull; a new day starts from the previous daily file. | Yes, the same day only (the next day pulls a longer range anyway) |
 | VOD update (every 10 min) | Yes. | No: the next run |
 | socialscope bsky histories (daily 01:00) | Yes. Each account's file is written whole, so only the accounts in flight are lost; the queue continues. | No: the next night. Its owner-approved window is 01:00 to 07:00. |
 | socialscope reddit weekly (Thursdays) | Yes, the same Arctic Shift resume. It also resumes unfinished earlier weeks. It stops itself 20 minutes before its 20 h limit. | Yes |

@@ -379,6 +379,57 @@ def test_blindspot_check_confirms_mentions_and_spots_late_coverage(feat, monkeyp
     con.close()
 
 
+def test_untranscribed_stream_days_are_not_compared(feat):
+    """Guard A: a day with a stream that has no transcript yet (live, waiting for its download, downloaded but not
+    transcribed) is no compared day: 0 minutes there must never read as a day he skipped a story."""
+    from common import P, write_tsv
+    cfg, _ = feat
+    con = reel.public_db(cfg)
+    assert set(features.stream_days(con)) == {"2026-10-20", "2026-11-01"}
+    assert features.untranscribed_days(cfg, con) == set()
+    fields = ["id", "source", "platform", "url", "title", "date", "duration", "is_live", "timestamp"]
+    row = lambda vid, date="", live=0: {"id": vid, "source": "s", "platform": "twitch", "url": "", "title": "t",
+                                         "date": date, "duration": "", "is_live": live, "timestamp": ""}
+    write_tsv(P(cfg, "logs") / "inventory.tsv",
+              [row("v1001", "20261101"),                     # transcribed
+               row("v2002", "20261020"),                     # its YouTube copy ytABCDEFGH1 is transcribed
+               row("v1005", "20261101", live=1)], fields)    # a second stream that day, still live
+    waiting = features.untranscribed_days(cfg, con)
+    assert waiting == {"2026-11-01"}
+    assert set(features.stream_days(con, waiting)) == {"2026-10-20"}
+    (P(cfg, "audio") / "v1006.info.json").write_text(json.dumps({"upload_date": "20261103"}))   # downloaded only
+    write_tsv(P(cfg, "logs") / "inventory.tsv", [row("v1007")], fields)    # no date looked up yet: from Nov 1 on
+    assert features.untranscribed_days(cfg, con, today=dt.date(2026, 11, 3)) == {"2026-11-01", "2026-11-02", "2026-11-03"}
+    con.close()
+
+
+def test_blindspot_settles_by_the_three_day_rule(feat, monkeypatch):
+    """Guard B: a blindspot only once the late window has passed (today after peak + 3 days) and every stream day up
+    to then is transcribed; until then 'pending' (no badge). Coverage can still reject it early."""
+    cfg, st, story, days, posts, threads = _bs_setup(feat, 160)
+    con = reel.public_db(cfg)
+    stories = {"g1": story}
+    _bs_fake(monkeypatch, "buy Greenland")
+    cands = {"g1": {"days": days, "mins": {}}}
+    check = lambda aired, today, waiting=frozenset(): features.check_blindspots(
+        cfg, st, con, stories, cands, aired, True, {"g1": posts}, (threads, set(days)), waiting, today)["g1"]
+    hit = lambda d, text: (d, "v1001", 1.0 + len(text), "Hasan", text[:200], text)
+    quiet = {"g1": [hit(days[0], "Greenland is so cold, the shark there lives forever")]}
+    r = check(quiet, dt.date(2026, 11, 6))                 # it peaked on Nov 5, one day ago
+    assert r["status"] == "pending" and "settles on 2026-11-09" in r["reason"] and r["settles"] == "2026-11-09"
+    assert check(quiet, dt.date(2026, 11, 8))["status"] == "pending"          # the late window's last day
+    r = check(quiet, dt.date(2026, 11, 9), waiting={"2026-11-08"})        # a stream day in the window not transcribed
+    assert r["status"] == "pending" and "2026-11-08" in r["reason"]
+    assert check(quiet, dt.date(2026, 11, 9), waiting={"2026-11-09"})["status"] == "blindspot"   # after the window
+    r = check(quiet, dt.date(2026, 11, 9))
+    assert r["status"] == "blindspot", r["reason"]
+    # covered on day 2: rejected at once, no need to wait
+    covered = {"g1": [hit(days[1], f"they want to buy Greenland, take {i}") for i in range(3)]}
+    r = check(covered, dt.date(2026, 11, 6))
+    assert r["status"] == "rejected" and "came up on stream" in r["reason"]
+    con.close()
+
+
 def test_older_streams_topics_come_last_at_their_own_cap(feat):
     cfg, fake = feat
     cfg["features"]["older_topics_max_requests"] = 0
