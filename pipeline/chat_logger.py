@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import argparse
+import collections
 import random
 import socket
+import sqlite3
 import time
 
 from common import P, connect_archive, get_logger, load_config, make_dirs
 
 log = get_logger("chat_logger")
+BACKLOG_MAX = 500_000   # messages held in memory while another job has the database locked
 _UNESC = {"s": " ", ":": ";", "\\": "\\", "r": "\r", "n": "\n"}
 
 
@@ -58,6 +61,10 @@ class Store:
         self.pending = 0
         self.last_commit = time.monotonic()
         self.sessions = {}  # channel -> [rowid, start_ms, end_ms, dirty]
+        # Messages that arrived while another job held the write lock past busy_timeout. They are written,
+        # in order, at the next commit instead of being dropped (Nov 29 2026: 136 were lost that way).
+        self.backlog = collections.deque()
+        self.backlog_dropped = 0
         for ch in cfg["log_channels"]:
             r = self.con.execute("SELECT rowid, start_ms, end_ms FROM sessions WHERE channel=? "
                                  "ORDER BY start_ms DESC LIMIT 1", (ch,)).fetchone()
@@ -72,7 +79,47 @@ class Store:
         elif ts > s[2]:
             s[2], s[3] = ts, True
 
+    @staticmethod
+    def _is_lock(e: Exception) -> bool:
+        return isinstance(e, sqlite3.OperationalError) and ("locked" in str(e) or "busy" in str(e))
+
+    def _hold(self, m: dict):
+        if len(self.backlog) >= BACKLOG_MAX:
+            self.backlog.popleft()
+            self.backlog_dropped += 1
+        if not self.backlog:
+            log.warning("database is locked; holding messages in memory until it is free")
+        self.backlog.append(m)
+
     def handle(self, m: dict):
+        # Once anything is held, later messages queue behind it so the order (deletes after inserts) is kept.
+        # A lock error can only come from the first write of a transaction, so nothing of a held message was
+        # written and replaying it cannot duplicate a row.
+        if self.backlog:
+            self._hold(m)
+            return
+        try:
+            self._apply(m)
+        except sqlite3.OperationalError as e:
+            if not self._is_lock(e):
+                raise
+            self._hold(m)
+
+    def _drain(self) -> bool:
+        while self.backlog:
+            try:
+                self._apply(self.backlog[0])
+            except sqlite3.OperationalError as e:
+                if not self._is_lock(e):
+                    raise
+                return False
+            self.backlog.popleft()
+        log.info("database free again; held messages written%s",
+                 f" ({self.backlog_dropped} oldest dropped past the memory cap)" if self.backlog_dropped else "")
+        self.backlog_dropped = 0
+        return True
+
+    def _apply(self, m: dict):
         cmd, tags, params = m["command"], m["tags"], m["params"]
         if not params:
             return
@@ -109,12 +156,22 @@ class Store:
 
     def maybe_commit(self, force: bool = False):
         due = time.monotonic() - self.last_commit >= self.cfg["logger_batch_seconds"]
+        if self.backlog and (force or due) and not self._drain():
+            self.last_commit = time.monotonic()   # still locked: try again next batch
+            return
         if self.pending and (force or due or self.pending >= self.cfg["logger_batch_messages"]):
-            for s in self.sessions.values():
-                if s[3]:
-                    self.con.execute("UPDATE sessions SET end_ms=? WHERE rowid=?", (s[2], s[0]))
-                    s[3] = False
-            self.con.commit()
+            try:
+                for s in self.sessions.values():
+                    if s[3]:
+                        self.con.execute("UPDATE sessions SET end_ms=? WHERE rowid=?", (s[2], s[0]))
+                        s[3] = False
+                self.con.commit()
+            except sqlite3.OperationalError as e:
+                if not self._is_lock(e):
+                    raise
+                log.warning("commit waited past the lock timeout; retrying next batch")
+                self.last_commit = time.monotonic()
+                return
             self.pending = 0
             self.last_commit = time.monotonic()
 

@@ -265,6 +265,9 @@ def connect_archive(cfg: dict, init: bool = True) -> sqlite3.Connection:
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA busy_timeout=10000")
+    # After a checkpoint resets the log, cut the file back to 256 MB. Without this a big backfill leaves the
+    # -wal file at its peak size for good (it reached 12.3 GB on the server, Nov 29 2026).
+    con.execute("PRAGMA journal_size_limit=268435456")
     if init:
         con.executescript(ARCHIVE_SCHEMA)
         con.commit()

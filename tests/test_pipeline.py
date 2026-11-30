@@ -382,6 +382,38 @@ def test_ban_hides_that_users_earlier_messages(tmp_path):
     assert [tuple(r) for r in rows] == [(1000, 1), (2000, 0), (3000, 1), (5000, 0)]
 
 
+def test_logger_holds_messages_while_another_job_locks_the_db(tmp_path):
+    import chat_logger as cl
+    import yaml
+    from common import P, load_config
+    from conftest import REPO
+    c = yaml.safe_load((REPO / "config.yaml").read_text())
+    c["log_channels"] = ["ch"]
+    (tmp_path / "config.yaml").write_text(yaml.safe_dump(c))
+    cfg = load_config(tmp_path / "config.yaml")
+    store = cl.Store(cfg)
+    store.con.execute("PRAGMA busy_timeout=50")
+    msg = lambda ts, text: cl.parse_line(f"@tmi-sent-ts={ts};user-id=1;id=m{ts} :u!u@u PRIVMSG #ch :{text}")
+    store.handle(msg(1000, "before"))
+    store.maybe_commit(force=True)
+    other = sqlite3.connect(P(cfg, "archive_db"), timeout=0)
+    other.execute("BEGIN IMMEDIATE")                      # another job holds the write lock
+    store.handle(msg(2000, "during 1"))
+    store.handle(cl.parse_line("@target-msg-id=m2000;tmi-sent-ts=2500 :tmi.twitch.tv CLEARMSG #ch :during 1"))
+    store.handle(msg(3000, "during 2"))
+    assert len(store.backlog) == 3
+    store.maybe_commit(force=True)                        # still locked: nothing lost, nothing written
+    assert len(store.backlog) == 3
+    other.rollback()
+    store.handle(msg(4000, "after"))                      # queues behind the held ones, keeping the order
+    store.maybe_commit(force=True)
+    assert not store.backlog
+    rows = store.con.execute("SELECT ts_ms, text, deleted FROM live_msgs ORDER BY ts_ms").fetchall()
+    assert [tuple(r) for r in rows] == [(1000, "before", 0), (2000, "during 1", 1), (3000, "during 2", 0),
+                                        (4000, "after", 0)]
+    assert store.con.execute("PRAGMA journal_size_limit").fetchone()[0] == 268435456
+
+
 def test_private_config_overlay(tmp_path):
     import yaml
     from common import cfg_file, load_config
