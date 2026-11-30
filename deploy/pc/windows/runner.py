@@ -46,7 +46,7 @@ STOP_FILE = LOGS / "STOP"
 HUB_HOST = os.environ.get("VOD_HUB_HOST", "server")
 HUB_REL = os.environ.get("VOD_HUB_REL", "projects/hasan-hub")   # the hub folder, relative to the hub user's home
 HUB = Path.home() / HUB_REL                                     # local mode only
-SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", HUB_HOST]
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", HUB_HOST]
 OLDER_N = 181  # owner approved the newest 181 no-caption videos (2026-11-12); more need a new OK
 AHEAD = 30  # the downloader keeps at most this many audio files waiting
 HOT = int(os.environ.get("HOT", 85))
@@ -75,6 +75,11 @@ def log(name: str, msg: str, status: str | None = None) -> None:
 
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+    # stdin closed unless input is given: under Task Scheduler (conhost --headless) an ssh with an open stdin can
+    # finish its command and then never exit (Nov 30 2026: a 300 s hang that crashed the run at 04:29)
+    if kw.get("input") is None:
+        kw.pop("input", None)
+        kw.setdefault("stdin", subprocess.DEVNULL)
     return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NOWIN, **kw)
 
 
@@ -138,8 +143,13 @@ def _win(rel: str) -> str:
 
 
 def hub_cmd(cmd: str, stdin: str | None = None, timeout: int = 300) -> subprocess.CompletedProcess:
-    """Run a cmd.exe command inside the hub folder on the hub machine."""
-    return run(SSH + [f"cd /d %USERPROFILE%\\{_win(HUB_REL)} && {cmd}"], input=stdin, timeout=timeout)
+    """Run a cmd.exe command inside the hub folder on the hub machine. A hang returns rc 124 (callers re-check)."""
+    full = SSH + [f"cd /d %USERPROFILE%\\{_win(HUB_REL)} && {cmd}"]
+    try:
+        return run(full, input=stdin, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        log("pc-backfill.log", f"hub command timed out after {timeout} s (treated as failed): {cmd[:120]}")
+        return subprocess.CompletedProcess(full, 124, "", "timed out")
 
 
 def hub_exists(rel: str) -> bool:
@@ -152,7 +162,7 @@ def copy_down(rel: str, local: Path) -> bool:
     """Copy a hub file here (to a .part name first)."""
     part = local.with_name(local.name + ".part")
     if HUB_HOST:
-        ok = run(["scp", "-q", "-o", "BatchMode=yes", f"{HUB_HOST}:{HUB_REL}/{rel}", str(part)], timeout=3600).returncode == 0
+        ok = run(["scp", "-q", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", f"{HUB_HOST}:{HUB_REL}/{rel}", str(part)], timeout=3600).returncode == 0
     else:
         try:
             shutil.copyfile(HUB / rel, part)
@@ -173,7 +183,7 @@ def copy_up_new(local: Path, rel_dir: str) -> bool:
         return True
     tmp = f"{rel_dir}/.{local.name}.part"
     if HUB_HOST:
-        if run(["scp", "-q", "-o", "BatchMode=yes", str(local), f"{HUB_HOST}:{HUB_REL}/{tmp}"], timeout=3600).returncode != 0:
+        if run(["scp", "-q", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", str(local), f"{HUB_HOST}:{HUB_REL}/{tmp}"], timeout=3600).returncode != 0:
             return False
         hub_cmd(f'if exist "{_win(rel)}" (del "{_win(tmp)}") else (move /Y "{_win(tmp)}" "{_win(rel)}" >nul)')
         return hub_exists(rel)
