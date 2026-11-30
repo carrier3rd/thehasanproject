@@ -244,6 +244,13 @@ Run `python -m pytest` from the repo root (27 tests, no GPU or network needed).
   receipts reject ID` pulls one down), Chat vs Hasan and a quiz. Working state is in
   `archive/features/` (private); the public site reads only `features/` (`paths.features`), which holds no usernames.
   `reel.run_cli` now looks up effort as `<kind>_effort`, so other scripts can add their own request kinds.
+  Since 2026-11-30 (owner: "give it higher prio and look across all weeks") receipts run first in the nightly
+  `features.py run`, on what earlier runs indexed, so pairs from tonight's streams are checked the next night. Stories
+  are grouped into recurring themes (`archive/features/themes.json`, Sonnet, cached like the stories), and the finder
+  also reads each theme's positions from every week together (several evenly spread requests when a theme has more
+  than `theme_max_positions`). A story whose whole theme fits in one request is not asked about on its own; pairs are
+  deduplicated by the receipt id, and the second check is unchanged. Older streams' topics get 40 parts a night in the
+  topics step and up to 60 more at the end of the run.
 
 ## Library versions checked
 Signatures were read from the wheels, not run: whisperx 3.8.6 (`whisperx.diarize.DiarizationPipeline(token=...)`,

@@ -5,14 +5,19 @@
             the positions he stated (exact quotes) and a few lines that stand on their own. Newest streams first.
   stories   pass B: groups those topic labels, and the week's top Reddit posts, into stories with search keywords
   reddit    free, local: counts Reddit posts and comments that match each story, per subreddit and day
-  receipts  pass C: per story, Claude looks for pairs of his positions that conflict; pass D (high effort, with the
-            transcript around both quotes) confirms or rejects each pair. Confirmed pairs are published on the
-            next publish (owner's decision, 2026-11-29: no manual approval); rejected ones never are.
+  receipts  themes: Claude (Sonnet) groups the stories into recurring themes, so positions on the same long-running
+            question from different weeks and different stories meet. Pass C: per story and per theme (all its
+            positions from every week, split evenly over several requests when there are many), Claude looks for
+            pairs of his positions that conflict; pass D (high effort, with the transcript around both quotes)
+            confirms or rejects each pair. Confirmed pairs are published on the next publish (owner's decision,
+            2026-11-29: no manual approval); rejected ones never are.
             `receipts reject ID` pulls one down (gone on the next publish), `receipts reset ID` hands it back
             to the check's verdict, `receipts approve ID` publishes one the check rejected.
   chatvs    free candidate minutes (pushback words in chat, mass deletions), then Claude reads the transcript and chat
   publish   writes features/*.json for the public site
-  run       all of it in order, each Claude step capped per run (the nightly timer, features.timer)
+  run       all of it, each Claude step capped per run (the nightly job). Receipts go first (owner, 2026-11-30), on
+            what earlier runs indexed, so a usage limit hit later never starves them: themes -> receipts ->
+            topics -> stories -> tags -> reddit -> chatvs -> publish -> older streams' topics with what is left
 
 Every Claude answer goes through `claude -p` on the owner's subscription (reel.run_cli) and is cached under
 archive/reel/<kind>/, so a usage limit only pauses the work; the next run carries on. Working state (story list,
@@ -37,9 +42,15 @@ from common import P, get_logger, load_config, make_dirs
 log = get_logger("features")
 VERSION = 1
 DEFAULTS = {
-    "topic_model": "claude-sonnet-5-5", "topics_effort": "low", "part_s": 7200, "topics_max_requests": 80, "older_topics_max_requests": 20,
+    "topic_model": "claude-sonnet-5-5", "topics_effort": "low", "part_s": 7200, "topics_max_requests": 80, "older_topics_max_requests": 40,
+    # older streams (YouTube re-uploads): up to older_topics_max_requests in the topics step (inside topics_max_requests),
+    # then up to this many more at the very end of the run, after everything else had its turn (2026-11-30)
+    "older_topics_leftover_requests": 60,
     "stories_effort": "medium", "stories_batch": 250, "stories_max_requests": 20,
-    "receipts_effort": "high", "rverify_effort": "high", "receipts_max_requests": 15, "rverify_max_requests": 30,
+    "receipts_effort": "high", "rverify_effort": "high", "receipts_max_requests": 40, "rverify_max_requests": 30,
+    # themes (2026-11-30): stories grouped into recurring themes by the topic model; a theme's positions from every week
+    # go to the receipt finder together, at most theme_max_positions per request (spread evenly over the whole period)
+    "themes_effort": "medium", "themes_batch": 150, "themes_max_requests": 4, "theme_max_positions": 150,
     "receipt_min_positions": 4, "receipt_min_days": 7, "receipt_context_s": 120,
     "chatvs_effort": "medium", "chatvs_max_requests": 40, "chatvs_min_pushback": 12, "chatvs_ratio": 2.5,
     "chatvs_deleted_min": 30, "chatvs_per_stream": 4,
@@ -125,7 +136,7 @@ def ask(cfg, st: dict, kind: str, reqs: list, cap: int) -> tuple[int, str | None
     need = [r for r in reqs if not reel.usable(reel.cache_get(cfg, kind, r[0]))][:max(0, cap)]
     if not need:
         return 0, None
-    sub = {**st, "model": st["topic_model"] if kind in ("topics", "tags") else st["model"], "cli_workers": st["cli_workers"]}
+    sub = {**st, "model": st["topic_model"] if kind in ("topics", "tags", "themes") else st["model"], "cli_workers": st["cli_workers"]}
     try:
         return reel.run_cli(cfg, sub, kind, need), None
     except reel.UsageLimit as e:
@@ -753,22 +764,174 @@ def positions_by_story(state: dict, entries: list[dict]) -> dict[str, list[dict]
     return out
 
 
+STORY_MAX_POSITIONS = 80                     # a per-story request sees at most this many (spread evenly)
+
+
+def spread(ps: list, n: int) -> list:
+    """At most n of ps, evenly spread over the whole list (ps is in date order, so over the whole period)."""
+    return ps if len(ps) <= n else [ps[int(i * len(ps) / n)] for i in range(n)]
+
+
+def receipt_ready(st: dict, ps: list[dict]) -> bool:
+    """Enough positions, on at least two days, at least receipt_min_days apart."""
+    dates = sorted({p["date"] for p in ps})
+    return len(ps) >= st["receipt_min_positions"] and len(dates) >= 2 and \
+        (dt.date.fromisoformat(dates[-1]) - dt.date.fromisoformat(dates[0])).days >= st["receipt_min_days"]
+
+
 def receipt_requests(st: dict, state: dict, entries: list[dict]) -> list[tuple]:
+    """Per story: (key, system, user, schema, meta). Unchanged since before themes, so earlier answers stay cached."""
     out = []
     for sid, ps in positions_by_story(state, entries).items():
         ps = sorted({p["pid"]: p for p in ps}.values(), key=lambda p: (p["date"], p["t"]))
-        dates = sorted({p["date"] for p in ps})
-        if len(ps) < st["receipt_min_positions"] or len(dates) < 2 or \
-                (dt.date.fromisoformat(dates[-1]) - dt.date.fromisoformat(dates[0])).days < st["receipt_min_days"]:
+        if not receipt_ready(st, ps):
             continue
-        if len(ps) > 80:                     # an even spread across the whole period
-            ps = [ps[int(i * len(ps) / 80)] for i in range(80)]
+        ps = spread(ps, STORY_MAX_POSITIONS)
         s = state["stories"][sid]
         lines = "\n".join(f"{i} | {p['date']} | {p['position']} | \"{p['quote']}\"" for i, p in enumerate(ps))
         user = f"Story: {s['title']} ({s['summary']})\n\nHis stated positions (n | date | position | his words):\n{lines}"
         out.append((reel.h("receipts", VERSION, st["model"], RECEIPT_RUBRIC, user), RECEIPT_RUBRIC, user, RECEIPT_SCHEMA,
-                    {"story": sid, "positions": ps}))
+                    {"story": sid, "positions": [{**p, "story": sid} for p in ps]}))
     return out
+
+
+# ---------------------------------------------------------------- themes: stories grouped across weeks
+THEME_RUBRIC = """You group stories for a neutral public archive of HasanAbi's (Hasan Piker's) streams into recurring
+themes, so that what he said about the same long-running question in different weeks can be compared.
+
+You get the current theme list and a batch of stories (each one news event, controversy, campaign or person in the
+news, with the dates he talked about it). Put every story in one theme.
+- A theme is a long-running subject he keeps coming back to, where his positions in different stories could answer
+  the same questions, e.g. "Abdul El-Sayed's Michigan Senate campaign", "Democratic Party leadership and its
+  establishment", "Israel, Gaza and US support for Israel", "Zohran Mamdani as candidate and mayor", "Ethan Klein and
+  the H3 feud", "Coverage of Hasan Piker in the media". Use an existing theme when the story fits; otherwise create one.
+- Keep themes specific enough that the positions in them are about related questions. No catch-alls such as "US
+  politics", "news", "elections" or "streamers".
+- Use theme "none" for a story that stands alone: a one-off event with no wider question he returns to, games, his
+  personal life.
+- New themes: key (t1, t2, ...), a neutral title (at most 70 characters, no judgement words) and a one-sentence neutral
+  summary of the questions it covers."""
+
+THEME_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["assign", "new"],
+    "properties": {
+        "assign": {"type": "array", "items": {"type": "object", "additionalProperties": False, "required": ["item", "theme"],
+                                              "properties": {"item": {"type": "integer"}, "theme": {"type": "string"}}}},
+        "new": {"type": "array", "items": {"type": "object", "additionalProperties": False,
+                                           "required": ["key", "title", "summary"],
+                                           "properties": {"key": {"type": "string"}, "title": {"type": "string"},
+                                                          "summary": {"type": "string"}}}}}}
+
+
+def themes_path(cfg) -> Path:
+    return work_dir(cfg) / "themes.json"
+
+
+def themes_state(cfg) -> dict:
+    """{"themes": {tid: {title, summary}}, "assigned": {story id: tid or "none"}}; each story is placed once."""
+    return load_json(themes_path(cfg), {"themes": {}, "assigned": {}})
+
+
+def theme_request(st: dict, ts: dict, batch: list[tuple[str, dict, str, str]]) -> tuple:
+    known = "\n".join(f"{tid} | {t['title']} | {t['summary']}" for tid, t in ts["themes"].items()) or "(none yet)"
+    items = "\n".join(f"{i} | {d0} to {d1} | {s['title']} | {s['summary']}" for i, (_, s, d0, d1) in enumerate(batch))
+    user = f"Current themes (id | title | summary):\n{known}\n\nStories (item | dates | title | summary):\n{items}"
+    return (reel.h("themes", VERSION, st["topic_model"], THEME_RUBRIC, user), THEME_RUBRIC, user, THEME_SCHEMA)
+
+
+def run_themes(cfg, st: dict, entries: list[dict], cap: int) -> tuple[int, str | None]:
+    """Places each story that has positions in a theme, in batches (each sees the themes made before it), as
+    run_stories does for stories. Sonnet (topic_model); a few requests the first time, then one now and then."""
+    state, ts = stories_state(cfg), themes_state(cfg)
+    by_story = positions_by_story(state, entries)
+    todo = sorted(((sid, state["stories"][sid], min(p["date"] for p in ps), max(p["date"] for p in ps))
+                   for sid, ps in by_story.items() if sid in state["stories"] and sid not in ts["assigned"]),
+                  key=lambda x: (x[2], x[0]))
+    done, why = 0, None
+    while todo and done < cap:
+        batch = todo[:st["themes_batch"]]
+        req = theme_request(st, ts, batch)
+        _, why = ask(cfg, st, "themes", [req], 1)
+        got = answer(cfg, "themes", req[0])
+        if got is None:
+            if why or not reel.usable(reel.cache_get(cfg, "themes", req[0])):
+                break
+            for sid, *_ in batch:            # refused or failed twice: no theme for these (per-story checks only)
+                ts["assigned"][sid] = "none"
+        else:
+            new = {}
+            for t in got.get("new") or []:
+                title = " ".join(str(t.get("title") or "").split())[:90]
+                if not title:
+                    continue
+                tid = reel.h("theme", title.lower())[:10]
+                ts["themes"].setdefault(tid, {"title": title, "summary": str(t.get("summary") or "")[:300]})
+                new[str(t.get("key"))] = tid
+            placed = {}
+            for a in got.get("assign") or []:
+                i, tid = a.get("item"), str(a.get("theme"))
+                if isinstance(i, int) and 0 <= i < len(batch):
+                    placed[i] = new.get(tid) or (tid if tid in ts["themes"] else "none")
+            for i, (sid, *_) in enumerate(batch):
+                ts["assigned"][sid] = placed.get(i, "none")
+        save_json(themes_path(cfg), ts)
+        todo = todo[len(batch):]
+        done += 1
+        if why:
+            break
+    return done, why
+
+
+def theme_members(state: dict, ts: dict, by_story: dict[str, list[dict]]) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = defaultdict(list)
+    for sid, tid in ts["assigned"].items():
+        if tid != "none" and tid in ts["themes"] and sid in by_story and sid in state["stories"]:
+            out[tid].append(sid)
+    return out
+
+
+def theme_receipt_requests(st: dict, state: dict, ts: dict, entries: list[dict]) -> list[tuple]:
+    """Per theme: every position of every story in it, from every week. A theme is asked about when it adds something
+    to the per-story requests: two or more stories, or one story with more positions than a per-story request shows.
+    More than theme_max_positions: split into the fewest requests that fit, request k taking every n-th position from
+    the k-th, so each one spans the whole period and every story, and together they show every position once."""
+    by_story = positions_by_story(state, entries)
+    out = []
+    for tid, sids in sorted(theme_members(state, ts, by_story).items()):
+        ps = {}
+        for sid in sorted(sids):
+            for p in by_story[sid]:
+                ps.setdefault(p["pid"], {**p, "story": sid})
+        ps = sorted(ps.values(), key=lambda p: (p["date"], p["t"], p["pid"]))
+        if (len(sids) < 2 and len(ps) <= STORY_MAX_POSITIONS) or not receipt_ready(st, ps):
+            continue
+        n = -(-len(ps) // max(1, st["theme_max_positions"]))
+        t = ts["themes"][tid]
+        first = {sid: min(p["date"] for p in by_story[sid]) for sid in sids}
+        names = {sid: f"S{i + 1}" for i, sid in enumerate(sorted(sids, key=lambda x: (first[x], x)))}
+        legend = "\n".join(f"{names[sid]} = {state['stories'][sid]['title']}" for sid in names)
+        for k in range(n):
+            chunk = ps[k::n]
+            if not receipt_ready(st, chunk):
+                continue
+            lines = "\n".join(f"{i} | {p['date']} | {names[p['story']]} | {p['position']} | \"{p['quote']}\""
+                              for i, p in enumerate(chunk))
+            part = f" (part {k + 1} of {n}, spread over the whole period)" if n > 1 else ""
+            user = (f"Theme: {t['title']} ({t['summary']})\nIts stories:\n{legend}\n\n"
+                    f"His stated positions{part} (n | date | story | position | his words):\n{lines}")
+            out.append((reel.h("receipts", VERSION, st["model"], RECEIPT_RUBRIC, user), RECEIPT_RUBRIC, user,
+                        RECEIPT_SCHEMA, {"theme": tid, "stories": sorted(sids), "chunks": n, "positions": chunk}))
+    return out
+
+
+def receipt_plan(st: dict, state: dict, ts: dict, entries: list[dict]) -> tuple[list[tuple], list[tuple]]:
+    """(requests to ask, requests whose cached answers are read). Theme requests go first. A story whose whole theme
+    fits in one theme request is not asked about on its own: that request holds all of its positions (an answer it
+    already has is still read)."""
+    themed = theme_receipt_requests(st, state, ts, entries)
+    whole = {sid for r in themed if r[4]["chunks"] == 1 for sid in r[4]["stories"]}
+    stories = receipt_requests(st, state, entries)
+    return themed + [r for r in stories if r[4]["story"] not in whole], themed + stories
 
 
 def context_text(con, vid: str, t: float, span: float) -> str:
@@ -790,16 +953,16 @@ def queue_path(cfg) -> Path:
 
 
 def run_receipts(cfg, st: dict, con, entries: list[dict]) -> str | None:
-    state = stories_state(cfg)
-    reqs = receipt_requests(st, state, entries)
-    _, why = ask(cfg, st, "receipts", [r[:4] for r in reqs], st["receipts_max_requests"])
+    state, ts = stories_state(cfg), themes_state(cfg)
+    asked, reqs = receipt_plan(st, state, ts, entries)
+    _, why = ask(cfg, st, "receipts", [r[:4] for r in asked], st["receipts_max_requests"])
     queue = load_json(queue_path(cfg), {})
-    pending = []
+    pending, seen = [], set()
     for r in reqs:
         got = answer(cfg, "receipts", r[0])
         if not got:
             continue
-        ps, sid = r[4]["positions"], r[4]["story"]
+        ps, tid = r[4]["positions"], r[4].get("theme")
         for pair in got.get("pairs") or []:
             a, b = pair.get("a"), pair.get("b")
             if not (isinstance(a, int) and isinstance(b, int) and 0 <= a < len(ps) and 0 <= b < len(ps)) or a == b:
@@ -810,11 +973,14 @@ def run_receipts(cfg, st: dict, con, entries: list[dict]) -> str | None:
             if pa["date"] == pb["date"]:
                 continue
             rid = reel.h("receipt", pa["pid"], pb["pid"])[:12]
-            if rid in queue:
+            if rid in queue or rid in seen:          # one check per pair, whether a story or a theme found it
                 continue
-            pending.append((rid, sid, pa, pb, pair, rverify_request(st, con, state["stories"][sid], pa, pb, pair)))
-    _, why2 = ask(cfg, st, "rverify", [p[5] for p in pending], st["rverify_max_requests"])
-    for rid, sid, pa, pb, pair, req in pending:
+            seen.add(rid)
+            sid = pb["story"]                        # the later moment's story (a theme's pair can span two stories)
+            about = {"title": ts["themes"][tid]["title"]} if tid else state["stories"][sid]
+            pending.append((rid, sid, tid, pa, pb, pair, rverify_request(st, con, about, pa, pb, pair)))
+    _, why2 = ask(cfg, st, "rverify", [p[6] for p in pending], st["rverify_max_requests"])
+    for rid, sid, tid, pa, pb, pair, req in pending:
         got = answer(cfg, "rverify", req[0])
         if got is None:
             continue
@@ -829,6 +995,8 @@ def run_receipts(cfg, st: dict, con, entries: list[dict]) -> str | None:
                       "status": "approved" if got.get("confirmed") else "rejected_by_check",
                       "decided_by": "check",
                       "found": dt.date.today().isoformat()}
+        if tid:                                      # working state only; the public file keeps its fields
+            queue[rid].update(theme=tid, theme_title=ts["themes"][tid]["title"], a_story=pa["story"])
     save_json(queue_path(cfg), queue)
     return why or why2
 
@@ -1902,6 +2070,11 @@ def publish(cfg, st: dict, con, entries: list[dict], reddit: dict | None, chatvs
 
 # ---------------------------------------------------------------- run
 def run(cfg, steps: set[str] | None = None) -> dict:
+    """Receipts first (owner, 2026-11-30: "give it higher prio and look across all weeks"): themes and passes C and D
+    run on the stories and positions earlier runs indexed, before topics, stories and tags use any of the shared
+    Claude limit. A usage limit anywhere skips the Claude steps after it, as before; positions indexed tonight are
+    checked for receipts on the next run. The older streams' topics get their own share in the topics step and
+    whatever is left at the very end."""
     st = settings(cfg)
     lock = single_run(cfg)
     if lock is None:
@@ -1910,19 +2083,32 @@ def run(cfg, steps: set[str] | None = None) -> dict:
     report, limit = {}, None
     try:
         steps = steps or {"topics", "stories", "reddit", "receipts", "chatvs", "publish"}
-        if "topics" in steps:
+        entries = topic_entries(cfg, st, con)
+        if "receipts" in steps:
+            n, limit = run_themes(cfg, st, entries, st["themes_max_requests"])
+            report["themes"] = {"batches": n, "themes": len(themes_state(cfg)["themes"])}
+            if not limit:
+                limit = run_receipts(cfg, st, con, entries)
+            q = load_json(queue_path(cfg), {})
+            report["receipts"] = Counter(r["status"] for r in q.values())
+        older_reqs = []
+        if "topics" in steps and not limit:
             reqs = topic_requests(st, con)
-            # the older streams (YouTube re-uploads, 2026-11-29) only after every newer part, at their own small cap
+            # the older streams (YouTube re-uploads, 2026-11-29) only after every newer part, at their own cap
             older = {r[0] for r in con.execute("SELECT id FROM videos WHERE embed_type='youtube'")}
             new = [r[:4] for r in reqs if r[4]["video_id"] not in older]
+            older_reqs = [r[:4] for r in reqs if r[4]["video_id"] in older]
             n, limit = ask(cfg, st, "topics", new, st["topics_max_requests"])
             if not limit and not any(not reel.usable(reel.cache_get(cfg, "topics", r[0])) for r in new):
-                m, limit = ask(cfg, st, "topics", [r[:4] for r in reqs if r[4]["video_id"] in older],
+                m, limit = ask(cfg, st, "topics", older_reqs,
                                min(st["older_topics_max_requests"], st["topics_max_requests"] - n))
                 n += m
+            else:
+                older_reqs = []              # newer parts still waiting: no leftover turn for the older ones either
             report["topics"] = {"answered": n, "parts": len(reqs),
                                 "done": sum(1 for r in reqs if reel.usable(reel.cache_get(cfg, "topics", r[0])))}
-        entries = topic_entries(cfg, st, con)
+            if n:
+                entries = topic_entries(cfg, st, con)
         titles = reddit_top_titles(st) if ("stories" in steps and not limit) else []
         if "stories" in steps and not limit:
             n, limit = run_stories(cfg, st, entries, titles, st["stories_max_requests"])
@@ -1931,16 +2117,18 @@ def run(cfg, steps: set[str] | None = None) -> dict:
             n, limit = run_tags(cfg, st, st["tags_max_requests"])
             report["tags"] = {"batches": n}
         reddit = scan_reddit(cfg, st, stories_state(cfg)["stories"]) if "reddit" in steps or "publish" in steps else None
-        if "receipts" in steps and not limit:
-            limit = run_receipts(cfg, st, con, entries)
-            q = load_json(queue_path(cfg), {})
-            report["receipts"] = Counter(r["status"] for r in q.values())
         cands = chat_candidates(cfg, st, con, entries) if ("chatvs" in steps or "publish" in steps) else []
         chatvs, why = chatvs_items(cfg, st, con, cands, run_claude="chatvs" in steps and not limit)
         limit = limit or why
         report["chatvs"] = {"candidates": len(cands), "kept": len(chatvs)}
         if "publish" in steps:
             report["published"] = publish(cfg, st, con, entries, reddit, chatvs, run_claude=not limit)
+        if older_reqs and not limit:
+            # the older streams again with what is left, after every other step had its turn (2026-11-30)
+            m, limit = ask(cfg, st, "topics", older_reqs, st["older_topics_leftover_requests"])
+            report["topics"]["answered"] += m
+            report["topics"]["older_leftover"] = m
+            report["topics"]["done"] = sum(1 for r in reqs if reel.usable(reel.cache_get(cfg, "topics", r[0])))
     finally:
         con.close()
         lock.close()
@@ -1958,6 +2146,9 @@ def status(cfg) -> None:
         state = stories_state(cfg)
         print(f"stories: {len(state['stories'])}, {len(state['assigned'])} labels and Reddit titles placed")
         print(f"reddit files: {len(reddit_files(st))} ({st['reddit_dir'] or 'features.reddit_dir not set'})")
+        ts = themes_state(cfg)
+        print(f"themes: {len(ts['themes'])}, {sum(1 for t in ts['assigned'].values() if t != 'none')} of "
+              f"{len(ts['assigned'])} stories placed in one")
         q = load_json(queue_path(cfg), {})
         print("receipts:", dict(Counter(r["status"] for r in q.values())) or "none yet")
         od = out_dir(cfg)

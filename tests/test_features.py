@@ -20,12 +20,12 @@ NAZI = "This rent control landlord is acting like a total nazi about the whole t
 
 class FakeClaude:
     def __init__(self):
-        self.calls, self.limit = [], False
+        self.calls, self.limit, self.limit_on = [], False, set()
 
     def __call__(self, args, input=None, env=None, **kw):
         system = args[args.index("--system-prompt") + 1]
         self.calls.append((system[:40], input))
-        if self.limit:
+        if self.limit or system in self.limit_on:
             out = {"type": "result", "subtype": "error", "is_error": True, "result": "Claude usage limit reached"}
             return NS(returncode=0, stdout=json.dumps(out) + "\n", stderr="")
         if system == features.TOPIC_RUBRIC:
@@ -46,10 +46,14 @@ class FakeClaude:
             rows = [l.split(" | ") for l in input.splitlines()[1:]]
             body = {"tags": [{"id": int(r[0]), "world_event": "Rent" in r[1], "event_type": "human_rights_abuses",
                               "actor": "US", "actor_bloc": "us_and_allies", "target": "renters"} for r in rows]}
+        elif system == features.THEME_RUBRIC:
+            items = [l.split(" | ") for l in input.split("Stories (item | dates | title | summary):\n", 1)[1].splitlines()]
+            body = {"assign": [{"item": int(r[0]), "theme": "t1" if "rent" in r[2].lower() else "none"} for r in items],
+                    "new": [{"key": "t1", "title": "Housing and rent policy", "summary": "What should be done about rents."}]}
         elif system == features.RECEIPT_RUBRIC:
-            rows = [l.split(" | ") for l in input.splitlines() if re.match(r"^\d+ \| ", l)]
-            a = next(int(r[0]) for r in rows if EARLY in r[3])
-            b = next(int(r[0]) for r in rows if LATE in r[3])
+            rows = [l for l in input.splitlines() if re.match(r"^\d+ \| ", l)]
+            a = next(int(r.split(" | ")[0]) for r in rows if EARLY in r)
+            b = next(int(r.split(" | ")[0]) for r in rows if LATE in r)
             body = {"pairs": [{"a": a, "b": b, "kind": "reversal", "question": "Does rent control work?", "strength": 4,
                                "why": "opposite answers"}]}
         elif system == features.RVERIFY_RUBRIC:
@@ -130,8 +134,15 @@ def test_run_builds_every_feature(feat):
     cfg, fake = feat
     report = features.run(cfg)
     assert report["stopped"] is None
+    # receipts run first, on what earlier runs indexed: the first run has no stories yet, the second finds the pair
+    assert not any(c[0] == features.RECEIPT_RUBRIC[:40] for c in fake.calls)
+    assert features.run(cfg)["stopped"] is None
     kinds = [c[0] for c in fake.calls]
     assert any(k == features.TOPIC_RUBRIC[:40] for k in kinds) and any(k == features.RVERIFY_RUBRIC[:40] for k in kinds)
+    # the story is placed in a theme; a one-story theme with few positions adds nothing, so only the story is asked
+    ts = features.themes_state(cfg)
+    assert [t["title"] for t in ts["themes"].values()] == ["Housing and rent policy"]
+    assert kinds.count(features.THEME_RUBRIC[:40]) == 1 and kinds.count(features.RECEIPT_RUBRIC[:40]) == 1
     # stories: the keyword "war" is too generic and is dropped; removed Reddit posts never count or show
     state = features.stories_state(cfg)
     [sid] = [k for k, v in state["stories"].items() if v["title"] == "Rent control fight"]
@@ -206,6 +217,7 @@ def test_site_serves_features_and_admin_review(feat):
     from webcore import create_app
     cfg, _ = feat
     features.run(cfg)
+    features.run(cfg)                     # receipts go first, so the pair is found on the run after the indexing
     client = TestClient(create_app(cfg, "public"))
     assert client.get("/api/features/stories").status_code == 200
     assert client.get("/api/features/quiz").json()["who"]
@@ -433,6 +445,7 @@ def test_blindspot_settles_by_the_three_day_rule(feat, monkeypatch):
 def test_older_streams_topics_come_last_at_their_own_cap(feat):
     cfg, fake = feat
     cfg["features"]["older_topics_max_requests"] = 0
+    cfg["features"]["older_topics_leftover_requests"] = 0
     features.run(cfg, {"topics"})
     st = features.settings(cfg)
     con = reel.public_db(cfg)
@@ -442,3 +455,141 @@ def test_older_streams_topics_come_last_at_their_own_cap(feat):
     cfg["features"]["older_topics_max_requests"] = 5
     features.run(cfg, {"topics"})
     assert all(reel.usable(reel.cache_get(cfg, "topics", r[0])) for r in features.topic_requests(st, con))
+
+
+# ---------------------------------------------------------------- receipts first, themes across weeks (2026-11-30)
+def kinds_asked(monkeypatch) -> list:
+    """Every Claude call features.py makes, in order, as (kind, requests)."""
+    seen, real = [], reel.run_cli
+
+    def wrapped(cfg, st, kind, reqs):
+        seen.append((kind, len(reqs)))
+        return real(cfg, st, kind, reqs)
+    monkeypatch.setattr(reel, "run_cli", wrapped)
+    return seen
+
+
+def test_receipts_go_first_and_older_topics_take_the_leftovers(feat, monkeypatch):
+    cfg, fake = feat
+    cfg["features"]["older_topics_max_requests"] = 0             # the older stream gets only the leftover turn
+    seen = kinds_asked(monkeypatch)
+    rep = features.run(cfg)
+    kinds = [k for k, _ in seen]
+    assert rep["stopped"] is None and "themes" not in kinds and "receipts" not in kinds   # nothing indexed before
+    assert kinds[0] == "topics" and kinds.index("stories") < kinds.index("tags") < kinds.index("chatvs")
+    assert kinds[-1] == "topics" and seen[-1] == ("topics", 1) and rep["topics"]["older_leftover"] == 1
+    seen.clear()
+    rep = features.run(cfg)
+    assert [k for k, _ in seen][:3] == ["themes", "receipts", "rverify"]                  # before anything else
+    assert rep["receipts"] == {"approved": 1} and rep["themes"]["themes"] == 1
+
+
+def test_usage_limit_in_receipts_skips_the_later_claude_steps(feat):
+    cfg, fake = feat
+    features.run(cfg, {"topics", "stories"})                   # indexed by an earlier run, no receipts yet
+    fake.limit_on = {features.RECEIPT_RUBRIC}
+    n = len(fake.calls)
+    rep = features.run(cfg)
+    assert rep["stopped"] == "usage limit" and "published" in rep       # the free parts still publish
+    assert [c[0] for c in fake.calls[n:]] == [features.THEME_RUBRIC[:40], features.RECEIPT_RUBRIC[:40]]
+
+
+def _entry(label, vid, date, quotes, t0=0.0):
+    return {"label": label, "video_id": vid, "date": date, "people": [], "kind": "news_politics", "minutes": 5,
+            "positions": [{"position": f"He said: {q}", "quote": q, "t": t0 + 10.0 * i} for i, q in enumerate(quotes)]}
+
+
+def _themed():
+    lk = lambda label: features.label_key("stream", label)
+    state = {"stories": {"s1": {"title": "Shutdown in January", "summary": "The January shutdown."},
+                         "s2": {"title": "Shutdown in June", "summary": "The June shutdown."},
+                         "s3": {"title": "A one-off", "summary": "Something that happened once."}},
+             "assigned": {lk("Shutdown Jan"): "s1", lk("Shutdown Jun"): "s2", lk("One-off"): "s3"}}
+    ts = {"themes": {"T": {"title": "Government shutdowns", "summary": "Who is to blame for shutdowns."}},
+          "assigned": {"s1": "T", "s2": "T", "s3": "none"}}
+    entries = [_entry("Shutdown Jan", "a1", "2026-01-05", ["jan one", "jan two"]),
+               _entry("Shutdown Jan", "a2", "2026-01-20", ["jan three", "jan four"]),
+               _entry("Shutdown Jun", "b1", "2026-06-10", ["jun one", "jun two", "jun three"]),
+               _entry("One-off", "c1", "2026-03-01", ["once", "twice"])]
+    return state, ts, entries
+
+
+def test_theme_requests_hold_every_week_and_split_evenly():
+    st = {**features.DEFAULTS, "model": "claude-opus-5-5"}
+    state, ts, entries = _themed()
+    [r] = features.theme_receipt_requests(st, state, ts, entries)
+    meta = r[4]
+    assert meta["theme"] == "T" and meta["stories"] == ["s1", "s2"] and meta["chunks"] == 1
+    assert len(meta["positions"]) == 7 and {p["story"] for p in meta["positions"]} == {"s1", "s2"}
+    assert meta["positions"][0]["date"] == "2026-01-05" and meta["positions"][-1]["date"] == "2026-06-10"
+    assert "S1 = Shutdown in January" in r[2] and "S2 = Shutdown in June" in r[2] and "jun three" in r[2]
+    assert r[1] == features.RECEIPT_RUBRIC and r[3] == features.RECEIPT_SCHEMA                 # the same finder
+    # the January story qualifies alone too, but its theme request holds all of it: not asked twice (answers it
+    # already has are still read); June alone has too few positions; the one-off has no theme
+    asked, reqs = features.receipt_plan(st, state, ts, entries)
+    assert [x[0] for x in asked] == [r[0]] and [x[4].get("story") for x in reqs] == [None, "s1"]
+    assert features.theme_receipt_requests(st, state, ts, entries)[0][0] == r[0]              # stable cache key
+    # more positions than fit: the fewest requests that do, each spread over the whole period and both stories,
+    # together holding every position once; the per-story request is asked again
+    st2 = {**st, "theme_max_positions": 3, "receipt_min_positions": 2}
+    chunks = features.theme_receipt_requests(st2, state, ts, entries)
+    assert len(chunks) == 3 and all(c[4]["chunks"] == 3 and "part " in c[2] for c in chunks)
+    pids = [p["pid"] for c in chunks for p in c[4]["positions"]]
+    assert sorted(pids) == sorted(p["pid"] for p in meta["positions"]) and len(set(pids)) == 7
+    for c in chunks:
+        dates = [p["date"] for p in c[4]["positions"]]
+        assert dates[0] < "2026-02-01" and dates[-1] == "2026-06-10"
+    asked, _ = features.receipt_plan(st2, state, ts, entries)
+    assert [x[4].get("story") for x in asked] == [None, None, None, "s1"]
+    # a theme with one story that a per-story request already shows whole adds nothing
+    one = {"themes": ts["themes"], "assigned": {"s1": "T", "s2": "none", "s3": "none"}}
+    assert features.theme_receipt_requests(st, state, one, entries) == []
+
+
+def test_a_pair_found_by_a_story_and_its_theme_is_checked_once(feat):
+    cfg, fake = feat
+    OTHER = "Landlords are the ones who should decide what rent is fair here"
+    SAME_DAY = "Rent caps would fix every housing problem in this city overnight"
+    DECIDED = "I have never once said rent control was a good idea for anyone"
+    lk = lambda label: features.label_key("stream", label)
+    state = {"stories": {"s1": {"title": "Rent control fight", "summary": "Arguments over rent control."},
+                         "s2": {"title": "Housing costs", "summary": "Rents in big cities."}},
+             "assigned": {lk("Rent A"): "s1", lk("Housing B"): "s2"}}
+    ts = {"themes": {"T": {"title": "Housing and rent policy", "summary": "What to do about rents."}},
+          "assigned": {"s1": "T", "s2": "T"}}
+    entries = [_entry("Rent A", "ytABCDEFGH1", "2026-10-20", [EARLY], 40), _entry("Rent A", "v1001", "2026-11-01", [LATE], 200),
+               _entry("Housing B", "v1001", "2026-11-01", [SAME_DAY, OTHER, DECIDED], 300)]
+    features.save_json(features.work_dir(cfg) / "stories.json", state)
+    features.save_json(features.themes_path(cfg), ts)
+    st = features.settings(cfg)
+    asked, reqs = features.receipt_plan(st, state, ts, entries)
+    [theme_req] = [r for r in reqs if r[4].get("theme")]
+    [story_req] = [r for r in reqs if not r[4].get("theme")]
+    assert [r[0] for r in asked] == [theme_req[0]]
+    idx = lambda r, q: next(i for i, p in enumerate(r[4]["positions"]) if p["quote"] == q)
+    pair = lambda r, a, b, s=4: {"a": idx(r, a), "b": idx(r, b), "kind": "reversal", "question": "Rent control?",
+                                 "strength": s, "why": "opposite"}
+    pos = {p["quote"]: p for p in theme_req[4]["positions"]}
+    decided = reel.h("receipt", pos[EARLY]["pid"], pos[DECIDED]["pid"])[:12]
+    owner = {"id": decided, "status": "rejected", "decided_by": "owner", "note": "kept as the owner left it"}
+    features.save_json(features.queue_path(cfg), {decided: owner})
+    # the story's answer from before themes, and the theme's: the same pair (in either order), a weak one, a
+    # same-day one and one the owner already decided
+    reel.cache_put(cfg, "receipts", story_req[0], {"status": "succeeded", "result": {"pairs": [pair(story_req, LATE, EARLY)]}})
+    reel.cache_put(cfg, "receipts", theme_req[0], {"status": "succeeded", "result": {"pairs": [
+        pair(theme_req, EARLY, LATE), pair(theme_req, EARLY, OTHER, 2), pair(theme_req, LATE, SAME_DAY),
+        pair(theme_req, EARLY, DECIDED)]}})
+    con = reel.public_db(cfg)
+    try:
+        assert features.run_receipts(cfg, st, con, entries) is None
+    finally:
+        con.close()
+    assert [c[0] for c in fake.calls] == [features.RVERIFY_RUBRIC[:40]]          # one check, for the one pair
+    q = features.load_json(features.queue_path(cfg), {})
+    assert q[decided] == owner and len(q) == 2
+    [r] = [v for k, v in q.items() if k != decided]
+    assert r["id"] == reel.h("receipt", pos[EARLY]["pid"], pos[LATE]["pid"])[:12]
+    assert r["status"] == "approved" and r["theme"] == "T" and r["story"] == "s1" and r["a"]["quote"] == EARLY
+    features.publish_receipts(cfg)
+    [pub] = published(cfg, "receipts")["receipts"]
+    assert pub["id"] == r["id"] and "theme" not in pub and pub["story_title"] == "Rent control fight"
