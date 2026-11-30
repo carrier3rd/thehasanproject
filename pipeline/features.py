@@ -47,7 +47,9 @@ DEFAULTS = {
     # then up to this many more at the very end of the run, after everything else had its turn (2026-11-30)
     "older_topics_leftover_requests": 60,
     "stories_effort": "medium", "stories_batch": 250, "stories_max_requests": 20,
-    "receipts_effort": "high", "rverify_effort": "high", "receipts_max_requests": 40, "rverify_max_requests": 30,
+    # receipts_max_requests: 20 during the catch-up week (owner, 2026-11-30: cap it so the hourly fact-checks are never
+    # starved of usage while the older streams and the first all-weeks pass go through); raise to 40 after ~Dec 7
+    "receipts_effort": "high", "rverify_effort": "high", "receipts_max_requests": 20, "rverify_max_requests": 30,
     # themes (2026-11-30): stories grouped into recurring themes by the topic model; a theme's positions from every week
     # go to the receipt finder together, at most theme_max_positions per request (spread evenly over the whole period)
     "themes_effort": "medium", "themes_batch": 150, "themes_max_requests": 4, "theme_max_positions": 150,

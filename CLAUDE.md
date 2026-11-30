@@ -20,8 +20,9 @@ semantic search, and a synced watch page.
     changed; see "Incremental publish" in `NOTES.md`), then the daily backup. `win/hub.py publish-full`, daily
     07:20: `public.db` rebuilt from scratch. `win/hub.py features`, nightly.
   - Transcription on the PC's GPU (`deploy/pc/windows/runner.py`, installed in `~/vod-archive`), lowest priority.
-  - There is no auto-update: after pushing to `main`, `git pull` in the hub clone (and copy runner.py to
-    `~/vod-archive/win/` if it changed). Run `python -m pytest` first.
+  - The server updates itself: the "VOD update" task (`win\hub.py update`) pulls `main` every 10 minutes and restarts
+    the site only when its code changed. So run `python -m pytest` before pushing, because a push deploys. The PC's
+    runner is not updated that way: copy runner.py to `~/vod-archive/win/` by hand if it changed.
 - **Laptop (Ubuntu):** retired for the archive. Its copy of the data is as of 2026-11-26. `deploy/laptop/` and
   `deploy/nightly.sh` describe how it ran until then.
 - **Rented GPU (by the hour):** transcription and voice enrollment, driven by `deploy/gpu/run_remote.sh` (unused
