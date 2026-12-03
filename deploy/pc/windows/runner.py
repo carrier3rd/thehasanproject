@@ -176,6 +176,33 @@ def copy_down(rel: str, local: Path) -> bool:
     return ok
 
 
+AUDIO_DRIVE = os.environ.get("VOD_AUDIO_DRIVE", "gdrive:audio")   # where every VOD's audio is kept (owner, 2026-12-03)
+
+
+def keep_audio(audio: Path) -> bool:
+    """Copy a transcribed VOD's audio to Google Drive and confirm it arrived whole (same size), so published quotes can
+    be checked against the real audio later. True when it is safely there; the caller deletes the local copy only then.
+    (Owner, 2026-12-03: keep every VOD's audio, on Drive.)"""
+    rclone = shutil.which("rclone")
+    if not rclone or not audio.exists():
+        say(f"{audio.name}: not copied to Drive ({'rclone not found' if not rclone else 'no audio file'}); kept here")
+        return False
+    try:
+        subprocess.run([rclone, "copyto", str(audio), f"{AUDIO_DRIVE}/{audio.name}"], check=True,
+                       capture_output=True, timeout=3600)
+        out = subprocess.run([rclone, "lsjson", f"{AUDIO_DRIVE}/{audio.name}"], check=True, capture_output=True,
+                             text=True, timeout=300).stdout
+        size = (json.loads(out) or [{}])[0].get("Size")
+    except (subprocess.SubprocessError, OSError, ValueError, IndexError) as e:
+        say(f"{audio.name}: copy to Drive failed ({type(e).__name__}); kept here")
+        return False
+    if size != audio.stat().st_size:
+        say(f"{audio.name}: Drive copy is {size} bytes, local is {audio.stat().st_size}; kept here")
+        return False
+    say(f"{audio.name}: audio kept on Drive ({size // 1_000_000} MB)")
+    return True
+
+
 def copy_up_new(local: Path, rel_dir: str) -> bool:
     """Copy into the hub unless a file of that name is already there (never overwrite: it may have been re-labelled)."""
     rel = f"{rel_dir}/{local.name}"
@@ -273,7 +300,8 @@ def backfill() -> None:
             if lines:
                 hub_append_line("logs/process_times.tsv", lines[-1])
         say(f"{vid} done and in the hub")
-        audio.unlink(missing_ok=True)
+        if keep_audio(audio):
+            audio.unlink(missing_ok=True)
     say("backfill finished")
 
 
@@ -414,7 +442,8 @@ def older() -> None:
                 src = DATA / "transcripts" / f"{vid}{suffix}"
                 if src.exists():
                     shutil.move(src, OLDER / "transcripts" / src.name)
-            audio.unlink(missing_ok=True)
+            if keep_audio(audio):
+                audio.unlink(missing_ok=True)
             say(f"[{k}/{n}] {vid} done")
             handoff(y)
         else:
