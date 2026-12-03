@@ -183,6 +183,7 @@ def keep_audio(audio: Path) -> bool:
     """Copy a transcribed VOD's audio to Google Drive and confirm it arrived whole (same size), so published quotes can
     be checked against the real audio later. True when it is safely there; the caller deletes the local copy only then.
     (Owner, 2026-12-03: keep every VOD's audio, on Drive.)"""
+    say = lambda m: log("pc-backfill.log", m)   # 2026-12-03 fix: the first run crashed here on an undefined say()
     rclone = shutil.which("rclone")
     if not rclone or not audio.exists():
         say(f"{audio.name}: not copied to Drive ({'rclone not found' if not rclone else 'no audio file'}); kept here")
