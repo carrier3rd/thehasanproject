@@ -11,8 +11,10 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -349,25 +351,47 @@ class Models:
         return out
 
 
+def audio_seconds(path: Path) -> float:
+    """The file's length, from its header (ffprobe): nothing is decoded."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                         capture_output=True, text=True, check=True).stdout
+    return float(out.strip())
+
+
+def load_span(path: Path, start: float, end: float) -> np.ndarray:
+    """[start, end) seconds of the file as 16 kHz mono float32, decoded the way whisperx.load_audio decodes the whole
+    file (ffmpeg to signed 16-bit PCM, divided by 32768). Seeking is on the input, which ffmpeg makes exact for audio."""
+    cmd = ["ffmpeg", "-nostdin", "-threads", "0", "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", str(path),
+           "-f", "s16le", "-ac", "1", "-acodec", "pcm_s16le", "-ar", str(SR), "-"]
+    raw = subprocess.run(cmd, capture_output=True, check=True).stdout
+    return np.frombuffer(raw, np.int16).flatten().astype(np.float32) / 32768.0
+
+
 def process_one(audio_path: Path, dest: Path, models: Models, model_name: str, cfg: dict) -> tuple[float, float]:
     vid = audio_path.stem
     t0 = time.time()
-    audio = models.wx.load_audio(str(audio_path))
-    total = len(audio) / SR
+    # Dec 3 2026: the audio is read a chunk at a time (the next chunk decoding in the background while the GPU works on
+    # this one) instead of the whole VOD at once: a 10-hour VOD held 2.3 GB of audio in memory for the whole run.
+    total = audio_seconds(audio_path)
     bounds = chunk_bounds(total, cfg["chunk_minutes"] * 60, cfg["chunk_overlap_seconds"])
     prints = load_voiceprints(cfg)
     want_dim = next(iter(prints.values())).shape[0] if prints else None
     chunks, embs = [], {}
     log.info("%s: %.1f h of audio in %d chunks", vid, total / 3600, len(bounds))
+    pool = ThreadPoolExecutor(max_workers=1)
+    nxt = pool.submit(load_span, audio_path, *bounds[0]) if bounds else None
     for i, (s, e) in enumerate(bounds):
         def stage(name, i=i):
             log.info("%s chunk %d/%d: %s", vid, i + 1, len(bounds), name)
-        segs, local = models.run_chunk(audio[int(s * SR):int(e * SR)], want_dim, stage)
+        audio = nxt.result()
+        nxt = pool.submit(load_span, audio_path, *bounds[i + 1]) if i + 1 < len(bounds) else None
+        segs, local = models.run_chunk(audio, want_dim, stage)
+        del audio
         chunks.append(segs)
         embs.update({f"c{i:03d}:{k}": v for k, v in local.items()})
         models.free()
         log.info("%s chunk %d/%d done", vid, i + 1, len(bounds))
-    del audio
+    pool.shutdown()
     segments = stitch(chunks, bounds, cfg["chunk_overlap_seconds"])
     mp = P(cfg, "muted") / f"{vid}.json"
     segments = drop_muted(segments, json.loads(mp.read_text()) if mp.exists() else [])
