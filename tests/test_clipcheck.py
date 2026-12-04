@@ -33,6 +33,34 @@ def test_judge_passes_small_slips_and_catches_changed_words():
     assert clipcheck.judge("", "one two three four five six seven", "one two three four five six")["status"] == "ok"
 
 
+def test_fillers_contractions_and_name_spellings_do_not_hold_a_clip():
+    j = clipcheck.judge
+    assert j("um a its a big deal", "", "big deal")["status"] == "ok"
+    assert j("therell be war", "", "there will be war")["status"] == "ok"
+    assert j("Fouad said Melenchon and Anna agree", "", "fuad said melanchon and ana agree")["status"] == "ok"
+    assert j("pot shots at J.D. Vance", "", "pot shots at JD Vance")["status"] == "ok"
+    assert j("rallying behind melenchon", "", "rallying behind Mélenchon")["status"] == "ok"
+    assert j("he would win", "", "he could win")["status"] == "mismatch"          # different word, not a spelling
+    assert j("it was never true", "", "it was ever true")["status"] == "mismatch"  # negations never match loosely
+    assert j("they dont care", "", "they do care")["status"] == "mismatch"
+
+
+def test_rejudge_releases_clips_the_looser_rule_passes(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    r = _reel(tmp_path)
+    todo = clipcheck.todo(cfg)
+    strict = lambda q, l, h: {"status": "mismatch", "match": 0.5, "missed": ["x"], "basis": "quote"}
+    monkeypatch.setattr(clipcheck, "judge", strict)
+    bad = clipcheck.record(cfg, {"key": todo[0]["key"], "text": "We should nationalize every grocery store"})
+    assert clipcheck.held(cfg, r["week"]) == {"c-v1-95"}
+    monkeypatch.undo()
+    assert [x["item"] for x in clipcheck.rejudge(cfg)] == ["c-v1-95"]
+    assert clipcheck.held(cfg, r["week"]) == set()
+    con = feedback.connect(cfg)
+    assert con.execute("SELECT status FROM flags WHERE id=?", (bad["flag_id"],)).fetchone()[0] == "dismissed"
+    con.close()
+
+
 def test_todo_lists_each_clip_once_and_record_holds_a_mismatch_until_resolved(tmp_path):
     cfg = _cfg(tmp_path)
     r = _reel(tmp_path)

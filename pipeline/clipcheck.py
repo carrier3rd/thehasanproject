@@ -6,6 +6,7 @@ heard again by large-v3 on the PC (deploy/pc/windows/clipcheck_pc.py), from the 
 module runs on the hub: it lists the clips still to check, judges each result, and holds a clip whose quote large-v3
 hears differently.
 
+Filler words, contractions and names spelled another way never count against a clip (loosened 2026-12-03).
 A held clip is left out of the served reel (feedback.apply_corrections) and filed as an open report, reason
 "misheard", in the admin review list (flags.html), with both versions in the note. Resolving that report releases it:
 dismiss or note = the clip goes back up; withdraw = it stays down for good. Until a clip is checked it is shown as
@@ -14,6 +15,7 @@ before; the PC checks new clips the night after the reel is built.
   clipcheck.py todo [--limit N]   JSON list of clips not checked yet, newest week first, grouped by stream
   clipcheck.py record             one result as JSON on stdin: {"key", "model", "text"} or {"key", "error"}
   clipcheck.py status             how many clips are checked, passed, held, waiting
+  clipcheck.py rejudge            judge held clips again with the current rule; release those that now pass
 
 Results: reels/clipcheck.json (one entry per clip key). A clip's key covers its stream, times and quote, so a clip
 rebuilt unchanged is not checked twice and a changed one is checked again.
@@ -101,20 +103,94 @@ def all_items(cfg: dict) -> list[dict]:
     return out
 
 
+# Loosened 2026-12-03 (owner) after the first 84 clips: 7 of 10 holds were filler words, contractions or a name
+# spelled another way. These never count against a clip; negations are never matched loosely.
+FILLERS = {"um", "uh", "uhm", "umm", "uhh", "er", "ah", "oh", "hmm", "mm", "a", "an", "the", "its", "so", "like",
+           "yeah", "okay", "ok"}
+NEGATIONS = {"no", "not", "never", "nor", "none", "nothing", "nobody", "nowhere", "neither"}
+CONTRACTIONS = {"dont": "do not", "doesnt": "does not", "didnt": "did not", "cant": "can not", "cannot": "can not",
+                "wont": "will not", "isnt": "is not", "arent": "are not", "wasnt": "was not", "werent": "were not",
+                "couldnt": "could not", "wouldnt": "would not", "shouldnt": "should not", "havent": "have not",
+                "hasnt": "has not", "hadnt": "had not", "aint": "is not",
+                "theres": "there is", "therell": "there will", "thats": "that is", "thatll": "that will",
+                "whats": "what is", "itll": "it will", "hes": "he is", "shes": "she is", "theyre": "they are",
+                "youre": "you are", "im": "i am", "ive": "i have", "weve": "we have", "theyve": "they have",
+                "youve": "you have", "youll": "you will", "theyll": "they will", "gonna": "going to",
+                "wanna": "want to", "gotta": "got to", "lets": "let us"}
+NAME_SIMILARITY = 0.84   # "fouad"/"fuad", "anna"/"ana", "melenchon"/"melanchon" match; "would"/"could" (0.80) do not
+
+
+def plain_words(s: str) -> list[str]:
+    """Words for comparing: contractions spelled out, filler and short function words dropped."""
+    import unicodedata
+    s = unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode()   # "Mélenchon" -> "Melenchon"
+    words, run = [], []
+    for w in norm_words(s) + [""]:                     # "J.D." -> "j d" -> "jd", as large-v3 writes "JD"
+        if len(w) == 1 and w not in ("a", "i"):
+            run.append(w)
+            continue
+        if run:
+            words.append("".join(run))
+            run = []
+        if w:
+            words.append(w)
+    out = []
+    for w in words:
+        out += CONTRACTIONS.get(w, w).split()
+    return [w for w in out if w not in FILLERS]
+
+
+def _same(a: str, b: str) -> bool:
+    if a == b:
+        return True
+    # a name spelled another way, not a different word: same first letter ("rationalize" is not "nationalize")
+    if a in NEGATIONS or b in NEGATIONS or min(len(a), len(b)) < 3 or a[0] != b[0]:
+        return False
+    return difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() >= NAME_SIMILARITY
+
+
 def judge(quote: str, lines: str, heard: str) -> dict:
     """Does large-v3's text hold the clip's quote (or, with no quote, the clip's transcript lines)?"""
-    want = norm_words(quote) or norm_words(lines)
-    got = norm_words(heard)
+    basis = "quote" if plain_words(quote) else "lines"
+    want = plain_words(quote) or plain_words(lines)
+    got = plain_words(heard)
     if not want:
         return {"status": "ok", "match": 1.0, "missed": [], "basis": "nothing to compare"}
+    vocab = set(want)
+    got = [w if w in vocab else next((v for v in vocab if _same(w, v)), w) for w in got]   # near-spellings -> quote's
     sm = difflib.SequenceMatcher(None, want, got, autojunk=False)
     hit = set()
     for b in sm.get_matching_blocks():
         hit.update(range(b.a, b.a + b.size))
     match = len(hit) / len(want)
-    need = MIN_QUOTE_MATCH if norm_words(quote) else MIN_LINES_MATCH
+    need = MIN_QUOTE_MATCH if basis == "quote" else MIN_LINES_MATCH
     return {"status": "ok" if match >= need else "mismatch", "match": round(match, 3),
-            "missed": [w for i, w in enumerate(want) if i not in hit][:30], "basis": "quote" if norm_words(quote) else "lines"}
+            "missed": [w for i, w in enumerate(want) if i not in hit][:30], "basis": basis}
+
+
+def rejudge(cfg: dict) -> list[dict]:
+    """Judge every held clip again with the current rule; release (dismiss the report of) those that now pass."""
+    import feedback
+    items = load_results(cfg)
+    by_key = {i["key"]: i for i in all_items(cfg)}
+    out = []
+    for key, row in items.items():
+        it = by_key.get(key)
+        if row.get("status") != "mismatch" or it is None:
+            continue
+        v = judge(it["quote"], it["lines"], row.get("heard") or "")
+        if v["status"] == "ok":
+            row.update(status="ok", match=v["match"], missed=v["missed"], released="rule loosened 2026-12-03")
+            if row.get("flag_id"):
+                try:
+                    feedback.resolve(cfg, row["flag_id"], "dismiss",
+                                     "Released automatically: the large-v3 check's rule was loosened (filler words, "
+                                     "contractions and name spellings no longer count).")
+                except KeyError:
+                    pass
+            out.append({"item": row["item"], "match": v["match"]})
+    save_results(cfg, items)
+    return out
 
 
 def flag_note(it: dict, verdict: dict, heard: str) -> str:
@@ -140,7 +216,7 @@ def record(cfg: dict, res: dict) -> dict:
     else:
         heard = res.get("text") or ""
         v = judge(it["quote"], it["lines"], heard)
-        row.update(status=v["status"], match=v["match"], missed=v["missed"], basis=v["basis"], heard=heard[:4000])
+        row.update(status=v["status"], match=v["match"], missed=v["missed"], basis=v["basis"], heard=heard[:60000])   # whole clip text, so rejudge sees what record saw
         if v["status"] == "mismatch":
             row["flag_id"] = feedback.add_flag(cfg, it["week"], it["flag_item"], it["flag_kind"], "misheard",
                                                flag_note(it, v, heard))
@@ -214,10 +290,14 @@ def main() -> int:
     t.add_argument("--limit", type=int)
     sub.add_parser("record")
     sub.add_parser("status")
+    sub.add_parser("rejudge")
     a = ap.parse_args()
     cfg = load_config()
     if a.cmd == "todo":
         print(json.dumps(todo(cfg, a.limit)))
+    elif a.cmd == "rejudge":
+        rel = rejudge(cfg)
+        print(f"released {len(rel)} clip(s): " + " ".join(r["item"] for r in rel))
     elif a.cmd == "record":
         print(json.dumps(record(cfg, json.loads(sys.stdin.read()))))
     else:
