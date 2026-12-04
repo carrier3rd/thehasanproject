@@ -16,7 +16,8 @@ dedupe_date_days: 1               # Twitch/YouTube twin: dates within this many 
 dedupe_duration_tolerance: 0.02   # ...and durations within this fraction
 twitch_downloader_cli: TwitchDownloaderCLI   # path to the binary (Phase 1)
 
-whisper_model: large-v3           # pilot compares against large-v3-turbo
+whisper_model: large-v3-turbo     # owner 2026-12-03 (A/B: 65x vs 29x, 97.4% of words agree); clips re-checked with large-v3
+final_models: [large-v3, large-v3-turbo]   # transcripts by either count as final (offload_audio.py)
 pilot_models: [large-v3, large-v3-turbo]
 compute_type: float16
 batch_size: 16

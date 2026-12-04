@@ -699,6 +699,16 @@ def test_offload_moves_only_finished_old_audio_and_download_still_counts_it(tmp_
     assert audio.read_bytes() == data and common.offloaded_audio(cfg) == set()
 
 
+def test_offload_treats_turbo_and_large_v3_transcripts_as_final(tmp_path):
+    import offload_audio as oa
+    now = time.time()
+    cfg = _offload_project(tmp_path, now) | {"whisper_model": "large-v3-turbo", "final_models": ["large-v3", "large-v3-turbo"]}
+    (tmp_path / "transcripts" / "vNEW.json").write_text(json.dumps({"model": "large-v3-turbo", "segments": [{"text": "x"}]}))
+    assert [p.stem for p in oa.survey(cfg, now + 30 * 86400)[0]] == ["vNEW", "vOLD"]      # old large-v3 + new turbo
+    (tmp_path / "transcripts" / "vNEW.json").write_text(json.dumps({"model": "small", "segments": [{"text": "x"}]}))
+    assert "not final" in dict((p.stem, w) for p, w in oa.survey(cfg, now + 30 * 86400)[1])["vNEW"]
+
+
 def test_offload_keeps_the_local_file_when_drive_copy_differs(tmp_path, monkeypatch):
     import common
     import offload_audio as oa

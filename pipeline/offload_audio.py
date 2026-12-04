@@ -6,7 +6,7 @@
   offload_audio.py status          how much is on Drive
 
 The rule. A VOD's audio leaves this disk only when all of this holds:
-  - its transcript is final: data/transcripts/<id>.json reads as JSON, was made by the configured whisper_model, has
+  - its transcript is final: data/transcripts/<id>.json reads as JSON, was made by whisper_model or a final_models entry, has
     segments, and build_db has loaded it (videos.transcript_hash);
   - no job will read the audio again: the muted-span file exists (muted.py), chat anchors exist (align_chat.py), and
     no yt-dlp leftover sits next to it (download.py would fetch it again);
@@ -127,7 +127,8 @@ def why_keep(cfg: dict, audio: Path, con, now: float, keep_days: float) -> str |
         doc = json.loads(tp.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return "transcript does not read as JSON"
-    if doc.get("model") != cfg.get("whisper_model") or not doc.get("segments"):
+    final = {cfg.get("whisper_model"), *(cfg.get("final_models") or [])}   # large-v3 and turbo both count (2026-12-03)
+    if doc.get("model") not in final or not doc.get("segments"):
         return f"transcript is not final (model {doc.get('model')!r}, {len(doc.get('segments') or [])} segments)"
     if not (P(cfg, "muted") / f"{vid}.json").exists():
         return "muted spans not detected yet"
