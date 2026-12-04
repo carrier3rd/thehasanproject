@@ -3,7 +3,8 @@
 Setup on a new Windows PC: deploy/pc/windows/setup.ps1, then copy .env (HF_TOKEN) and private/config.yaml next to
 pipeline/, and run prefetch.py once. The archive itself is the hub folder (HUB below). Scheduled tasks: see README.md here.
 
-  runner.py run [--until HH:MM]   backfill the hub's pending VODs, then the older YouTube queue; stop at --until
+  runner.py run [--until HH:MM]   backfill the hub's pending VODs, then the large-v3 clip check (clipcheck_pc.py),
+                                  then the older YouTube queue; stop at --until
   runner.py status                print one status line now
   runner.py stop                  ask a running `run` to stop (it kills the current transcription and exits)
 
@@ -306,6 +307,34 @@ def backfill() -> None:
     say("backfill finished")
 
 
+# ---------------------------------------------------------------- large-v3 check of the site's clips
+CLIPCHECK_MIN = float(os.environ.get("CLIPCHECK_MINUTES", 60))
+
+
+def clipcheck(until: dt.datetime | None) -> None:
+    """Re-hear new site clips with large-v3 (clipcheck_pc.py; owner 2026-12-03). After the backfill, before older."""
+    say = lambda m: log("pc-backfill.log", m, "pc-status.txt")
+    say(f"clip check: up to {CLIPCHECK_MIN:g} min")
+    args = [str(PY), str(Path(__file__).resolve().parent / "clipcheck_pc.py"), "run", "--minutes", f"{CLIPCHECK_MIN:g}"]
+    if until:
+        args += ["--deadline", f"{until.timestamp():.0f}"]
+    state.update(job="clipcheck", vod="", started=time.time(), est_min=int(CLIPCHECK_MIN))
+    with open(LOGS / "clipcheck-process.log", "a", encoding="utf-8") as out:
+        proc = subprocess.Popen(args, cwd=ROOT, env=env(), stdout=out, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, creationflags=NOWIN)
+        state["proc"] = proc
+        try:
+            while proc.poll() is None:
+                if stop.wait(2):
+                    kill_tree(proc)
+                    proc.wait()
+                    break
+        finally:
+            state["proc"] = None
+            state["paused"] = False
+    say(f"clip check ended (exit {proc.returncode}); see logs/clipcheck.log")
+
+
 # ---------------------------------------------------------------- older YouTube uploads
 def older_queue() -> list[str]:
     rows = [json.loads(l) for l in (OLDER / "sync.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
@@ -535,7 +564,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["run", "status", "stop"])
     ap.add_argument("--until", help="HH:MM local time to stop at (next occurrence)")
-    ap.add_argument("--only", choices=["backfill", "older"], help="run just one of the two queues")
+    ap.add_argument("--only", choices=["backfill", "clipcheck", "older"], help="run just one of the queues")
     a = ap.parse_args()
     LOGS.mkdir(exist_ok=True)
 
@@ -566,9 +595,11 @@ def main() -> None:
         threading.Thread(target=target, args=args, daemon=True).start()
     crashed = None
     try:
-        if a.only != "older" and not stop.is_set():
+        if a.only in (None, "backfill") and not stop.is_set():
             backfill()
-        if a.only != "backfill" and not stop.is_set():
+        if a.only in (None, "clipcheck") and not stop.is_set():
+            clipcheck(until)
+        if a.only in (None, "older") and not stop.is_set():
             older()
     except Exception as e:   # noqa: BLE001 - a crash must be logged, not end the run as "all queues finished"
         import traceback

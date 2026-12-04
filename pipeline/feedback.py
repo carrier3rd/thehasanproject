@@ -98,8 +98,11 @@ def corrections(cfg: dict, week: str) -> dict[str, dict]:
 
 
 def apply_corrections(cfg: dict, reel: dict) -> dict:
-    """Corrections applied to a reel as served: ids added, notes attached, withdrawn items removed and counted."""
+    """Corrections applied to a reel as served: ids added, notes attached, withdrawn items removed and counted, and
+    clips held by the large-v3 check (clipcheck.py) left out until their report is resolved."""
     fix = corrections(cfg, reel["week"])
+    import clipcheck
+    hold = clipcheck.held(cfg, reel["week"])     # large-v3 heard it differently and the report is still open
     withdrawn = 0
     for kind, key in (("clip", "clips"), ("fact", "fact_checks")):
         keep, items = [], reel.get(key) or []
@@ -110,11 +113,16 @@ def apply_corrections(cfg: dict, reel: dict) -> dict:
             if c and c["action"] == "withdraw":
                 withdrawn += 1
                 continue
+            if x["id"] in hold:
+                continue
             if c and c["action"] == "note":
                 x["review_note"] = {"text": c["text"], "date": time.strftime("%Y-%m-%d", time.localtime(c["created"]))}
             keep.append(x)
         reel[key] = keep
+    if reel.get("wrong"):
+        reel["wrong"] = [w for w in reel["wrong"] if w.get("id") not in hold]
     reel["withdrawn"] = withdrawn
+    reel["held_for_review"] = len(hold)
     reel["withdrawn_notes"] = [c["text"] for c in fix.values() if c["action"] == "withdraw" and c["text"]]
     return reel
 
