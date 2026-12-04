@@ -5,6 +5,8 @@ pipeline/, and run prefetch.py once. The archive itself is the hub folder (HUB b
 
   runner.py run [--until HH:MM]   backfill the hub's pending VODs, then the large-v3 clip check (clipcheck_pc.py),
                                   then the older YouTube queue; stop at --until
+  runner.py after                 after-stream check (task "VOD after-stream", every 15 min): if the hub has a finished
+                                  stream with no transcript, transcribe it now and ask the hub to publish; else exit
   runner.py status                print one status line now
   runner.py stop                  ask a running `run` to stop (it kills the current transcription and exits)
 
@@ -258,28 +260,32 @@ def new_streams() -> list[str]:
     return hub_pending() or []
 
 
-def backfill() -> None:
+def backfill(skip: set[str] = frozenset()) -> tuple[list[str], str | None]:
+    """Transcribe the hub's pending VODs. Returns (the ones done and copied into the hub, the one that failed or None).
+    `skip`: ids not to try (the after-stream check skips a stream that already failed today)."""
     say = lambda m: log("pc-backfill.log", m, "pc-status.txt")
+    done: list[str] = []
     for d in ("audio", "muted", "transcripts"):
         (DATA / d).mkdir(parents=True, exist_ok=True)
     ids = hub_pending()
     if ids is None:
         say(f"pending.py failed on the hub ({HUB_HOST or HUB}); skipping backfill")
-        return
+        return done, None
+    ids = [i for i in ids if i not in skip]
     if not ids:
         say("nothing pending")
-        return
+        return done, None
     say(f"windows backfill: {len(ids)} VOD(s) pending: {' '.join(ids)}")
     for vid in ids:
         if stop.is_set():
-            return
+            return done, None
         if hub_exists(f"data/transcripts/{vid}.json"):
             say(f"{vid} already in the hub, skipping")
             continue
         audio = DATA / "audio" / f"{vid}.opus"
         if not audio.exists() and not copy_down(f"data/audio/{vid}.opus", audio):
             say(f"could not copy {vid} audio")
-            return
+            return done, vid
         muted = DATA / "muted" / f"{vid}.json"
         if not muted.exists() and hub_exists(f"data/muted/{vid}.json"):
             copy_down(f"data/muted/{vid}.json", muted)
@@ -289,22 +295,53 @@ def backfill() -> None:
         say(f"transcribing {vid} ({mins} min audio, ~{est}m)")
         if not transcribe(vid, "pc-process.log"):
             say(f"{vid} stopped by the runner" if stop.is_set() else f"{vid} FAILED (see logs/pc-process.log); stopping")
-            return
+            return done, None if stop.is_set() else vid
         emb = DATA / "transcripts" / f"{vid}.emb.npz"
         if emb.exists():
             copy_up_new(emb, "data/transcripts")
         if not copy_up_new(DATA / "transcripts" / f"{vid}.json", "data/transcripts"):
             say(f"{vid} transcribed but could not be copied into the hub; stopping")
-            return
+            return done, vid
         times = LOGS / "process_times.tsv"
         if times.exists():
             lines = [l for l in times.read_text(encoding="utf-8").splitlines() if l.startswith(vid + "\t")]
             if lines:
                 hub_append_line("logs/process_times.tsv", lines[-1])
         say(f"{vid} done and in the hub")
+        done.append(vid)
         if keep_audio(audio):
             audio.unlink(missing_ok=True)
     say("backfill finished")
+    return done, None
+
+
+# ---------------------------------------------------------------- after-stream check (owner 2026-12-04)
+# Before: a finished stream waited for the 00:00 night run and reached the site the next day. Now the task
+# "VOD after-stream" runs `runner.py after` every 15 min: one ~2 s ssh call to the hub's pending.py; nothing pending
+# = exit (only logs/after-status.txt is touched). A pending stream = transcribe it now (turbo: ~35 min for an 8 h
+# stream) and start the hub's "VOD hub publish" task, so it is on the site without waiting for the hourly :45 run.
+# A stream that fails here is not retried by this check the same day (it would retry every 15 min); the night run
+# still tries it. If a night/run-now runner holds the lock, this exits: that runner does the backfill itself.
+HUB_PUBLISH_TASK = "VOD hub publish"
+AFTER_FAILED = LOGS / "after-failed.txt"
+
+
+def hub_publish_now() -> None:
+    say = lambda m: log("pc-backfill.log", m, "pc-status.txt")
+    if not HUB_HOST:
+        return
+    r = hub_cmd(f'schtasks /run /tn "{HUB_PUBLISH_TASK}"', timeout=60)
+    say("asked the hub to publish now" if r.returncode == 0 else
+        f"could not start the hub's publish task (rc {r.returncode}: {(r.stderr or r.stdout).strip()[:200]}); "
+        "the hourly :45 run will publish it")
+
+
+def failed_today() -> set[str]:
+    today = dt.date.today().isoformat()
+    if not AFTER_FAILED.exists():
+        return set()
+    return {l.split()[1] for l in AFTER_FAILED.read_text(encoding="utf-8").splitlines()
+            if len(l.split()) == 2 and l.split()[0] == today}
 
 
 # ---------------------------------------------------------------- large-v3 check of the site's clips
@@ -562,7 +599,7 @@ def watchdog(until: dt.datetime | None) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["run", "status", "stop"])
+    ap.add_argument("cmd", choices=["run", "after", "status", "stop"])
     ap.add_argument("--until", help="HH:MM local time to stop at (next occurrence)")
     ap.add_argument("--only", choices=["backfill", "clipcheck", "older"], help="run just one of the queues")
     a = ap.parse_args()
@@ -581,20 +618,47 @@ def main() -> None:
         print("stop requested; the runner exits within a few seconds")
         return
 
-    lock = open(LOGS / "runner.lock", "w")
-    try:
-        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-    except OSError:
-        print("another runner is already going; exiting", file=sys.stderr)
-        return
-    STOP_FILE.unlink(missing_ok=True)
+    after_mode = a.cmd == "after"
     until = deadline(a.until) if a.until else None
-    log("night-runner.log", f"windows runner start (pid {os.getpid()}), until {until:%F %H:%M}" if until
+    if after_mode:
+        skip = failed_today()
+        ids = hub_pending()
+        todo = [i for i in ids or [] if i not in skip]
+        (LOGS / "after-status.txt").write_text(
+            f"{now()} after-stream check: " + ("hub's pending.py failed" if ids is None else
+            f"{len(todo)} stream(s) to transcribe" + (f" ({len(skip)} skipped: failed today)" if skip else "")) + "\n",
+            encoding="utf-8")
+        if not todo:
+            return
+
+    lock = open(LOGS / "runner.lock", "w")
+    while True:
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            break
+        except OSError:
+            # the night/run-now runner waits for a running after-stream check (it may take ~40 min) instead of
+            # skipping the night; the after-stream check itself never waits
+            if after_mode or not until or dt.datetime.now() >= until:
+                print("another runner is already going; exiting", file=sys.stderr)
+                return
+            time.sleep(30)
+    STOP_FILE.unlink(missing_ok=True)
+    log("night-runner.log", f"after-stream run start (pid {os.getpid()}): {' '.join(todo)}" if after_mode else
+        f"windows runner start (pid {os.getpid()}), until {until:%F %H:%M}" if until
         else f"windows runner start (pid {os.getpid()}), no stop time")
     for target, args in ((watchdog, (until,)), (thermostat, ()), (status_loop, ())):
         threading.Thread(target=target, args=args, daemon=True).start()
     crashed = None
     try:
+        if after_mode:
+            done, failed = backfill(skip)
+            if failed:
+                with open(AFTER_FAILED, "a", encoding="utf-8") as fh:
+                    fh.write(f"{dt.date.today().isoformat()} {failed}\n")
+            if done:
+                hub_publish_now()
+            return
         if a.only in (None, "backfill") and not stop.is_set():
             backfill()
         if a.only in (None, "clipcheck") and not stop.is_set():
@@ -616,11 +680,12 @@ def main() -> None:
             leftover.unlink(missing_ok=True)
         state.update(job="idle")
         msg = (f"crashed ({crashed}); see logs/night-runner.log" if crashed
-               else "stopped: transcription is off until the next run" if stopped else "all queues finished")
+               else "stopped: transcription is off until the next run" if stopped
+               else "after-stream run finished" if after_mode else "all queues finished")
         for f in ("pc-status.txt", "older-status.txt"):
             (LOGS / f).write_text(msg + "\n", encoding="utf-8")
         STOP_FILE.unlink(missing_ok=True)
-        log("night-runner.log", f"windows runner end ({msg})")
+        log("night-runner.log", f"{'after-stream run' if after_mode else 'windows runner'} end ({msg})")
 
 
 if __name__ == "__main__":
