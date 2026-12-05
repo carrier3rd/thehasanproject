@@ -510,8 +510,9 @@ def create_app(cfg: dict, mode: str = "public") -> FastAPI:
     @app.get("/api/features/{name}")
     def feature(name: str):
         """Spotlight (stories), Chat vs Hasan, approved Receipts and the quiz pool, as built by features.py, and the
-        home page's latest-stream section, built by latest.py."""
-        if name not in ("stories", "chatvs", "receipts", "quiz", "timelines", "latest"):
+        home page's latest-stream section, built by latest.py, and the live draft transcript (live.json, written by the
+        PC's live_pc.py while a stream is on; 2026-12-04)."""
+        if name not in ("stories", "chatvs", "receipts", "quiz", "timelines", "latest", "live"):
             raise HTTPException(404, "not found")
         return feature_file(feat_dir / f"{name}.json" if feat_dir else Path("-"))
 

@@ -156,6 +156,16 @@ async function chrome(active) {
     cfg.mode === 'admin' ? link('flags.html', 'Reports') : null,
     cfg.mode === 'admin' ? link('review.html', 'Review receipts') : null,
     cfg.mode === 'admin' ? el('span', { class: 'badge', text: 'ADMIN · private' }) : null));
+  // "● Live" in the menu while a live draft transcript is on (live.html; PC live_pc.py, 2026-12-04): while the stream
+  // is on and updated in the last 45 min, or for 6 h after it ended (until the full transcript replaces it)
+  api('/api/features/live').then(lv => {
+    const age = Date.now() / 1000 - (lv.updated || 0);
+    if (!(lv.ended ? age < 6 * 3600 : age < 45 * 60)) return;
+    const nav = document.querySelector('.mainnav');
+    if (nav && !nav.querySelector('.livelink')) nav.prepend(el('a', { href: 'live.html', class: 'livelink',
+      text: lv.ended ? 'Last stream (draft)' : '● Live', 'aria-current': active === 'live.html' ? 'page' : null,
+      style: 'color:#e2521c;font-weight:600' }));
+  }).catch(() => {});
   const cur = document.querySelector('.mainnav [aria-current]');
   if (cur) requestAnimationFrame(() => cur.scrollIntoView({ block: 'nearest', inline: 'center' }));
   const fresh = el('div', { class: 'fresh' });

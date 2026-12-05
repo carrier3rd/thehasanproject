@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live · VOD archive</title><link rel="stylesheet" href="style.css?v=2026112703">
+<style>
+/* The live draft transcript: newest lines first, refreshed every minute. Written 2026-12-04 for live_pc.py. */
+.lvhead p { margin: .3em 0; }
+.lvnote { background: var(--note-bg, #fff6d9); color: var(--note-ink, #5a4500); padding: .6em .8em; border-radius: 6px; }
+.lvline { display: grid; grid-template-columns: 5.5em 9em 1fr; gap: .6em; padding: .35em 0; border-bottom: 1px solid var(--line, #dfe2e9); }
+.lvline .who { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 600px) { .lvline { grid-template-columns: 5em 1fr; } .lvline .txt { grid-column: 1 / -1; } }
+</style></head>
+<body><main>
+<section class="lvhead">
+  <h1 id="lvtitle">Live transcript</h1>
+  <p id="lvmeta">Loading…</p>
+  <p class="lvnote" id="lvnote">A rough draft, made while the stream is on: about 15 minutes behind live, machine-made, and speaker
+  names can be wrong. The full transcript replaces it a few hours after the stream ends.</p>
+  <p><label><input type="search" id="lvfilter" placeholder="Filter lines…" aria-label="Filter lines"></label></p>
+</section>
+<section id="lvlines" aria-live="polite"></section>
+</main>
+<script src="common.js?v=2026112702"></script>
+<script>
+let LV = null;
+function tw(id, t) {
+  t = Math.floor(t); const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, s = t % 60;
+  return `https://www.twitch.tv/videos/${encodeURIComponent(id.replace(/^v/, ''))}?t=${h}h${m}m${s}s`;
+}
+function draw() {
+  const box = document.getElementById('lvlines');
+  if (!LV) { box.replaceChildren(el('p', { text: 'No stream is being transcribed right now.' })); return; }
+  const q = document.getElementById('lvfilter').value.trim().toLowerCase();
+  const rows = LV.segments.filter(s => !q || s.text.toLowerCase().includes(q) || (s.speaker || '').toLowerCase().includes(q));
+  box.replaceChildren(...rows.slice().reverse().slice(0, 1500).map(s => el('div', { class: 'lvline' },
+    el('a', { href: tw(LV.video_id, s.start), target: '_blank', rel: 'noopener', text: fmtTime(s.start), title: 'Open on Twitch at this moment' }),
+    el('span', { class: 'who', text: s.speaker || '?' }),
+    el('span', { class: 'txt', text: s.text }))));
+}
+async function load() {
+  try { LV = await api('/api/features/live'); } catch (e) { LV = null; }
+  const meta = document.getElementById('lvmeta');
+  if (LV) {
+    document.getElementById('lvtitle').textContent = LV.title || 'Live transcript';
+    const upd = new Date(LV.updated * 1000).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    meta.replaceChildren(`${LV.ended ? 'Stream over' : '● Live'} · draft covers ${fmtTime(LV.covered_s)} · updated ${upd} · `,
+      el('a', { href: tw(LV.video_id, 0), target: '_blank', rel: 'noopener', text: 'stream on Twitch' }));
+    if (LV.ended) api(`/api/videos/${encodeURIComponent(LV.video_id)}`).then(() =>
+      meta.append(' · ', el('a', { href: watchUrl(LV.video_id, 0), text: 'the full transcript is up' }))).catch(() => {});
+  } else meta.textContent = '';
+  draw();
+}
+chrome('live.html').then(() => {
+  document.getElementById('lvfilter').addEventListener('input', draw);
+  load();
+  setInterval(() => { if (!LV || !LV.ended) load(); }, 60000);
+});
+</script></body></html>

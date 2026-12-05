@@ -52,6 +52,11 @@ night_runner.sh, run_now.sh):
    limit 3 h, priority 9. Each check is one ~2 s ssh call; a finished stream with no transcript is transcribed at
    once and the hub's "VOD hub publish" task is started, so it is on the site ~1 h after the stream ends instead of
    the next day. The night run waits for a running after-stream check instead of skipping the night.
+   "VOD live" (2026-12-04): `conhost.exe --headless <project>\.venv\Scripts\python.exe win\live_pc.py run`, daily
+   00:02 repeating every 15 min for 24 h, IgnoreNew, limit 23 h, priority 9. Not live: exits in seconds. Live: stays
+   running and every 15 min transcribes the newest piece of the in-progress Twitch VOD (audio only, no ads) and puts
+   the draft on the site's Live page (hub `features/live.json`). See the docstring of `live_pc.py`;
+   `live_pc.py test <vod> --pieces 2` is a dry run on a finished VOD that touches nothing on the hub.
    "VOD older chat": `. win\tasklib.ps1` (hub repo), then `Register-Job -Name "VOD older chat" -Argv @("<project>\.venv\Scripts\python.exe",
    "win\older_chat.py", "run") -WorkDir <project> -Triggers @((New-ScheduledTaskTrigger -Daily -At 07:15),
    (New-ScheduledTaskTrigger -Daily -At 14:15)) -Priority 7 -LimitHours 4` (registered 2026-11-29).
