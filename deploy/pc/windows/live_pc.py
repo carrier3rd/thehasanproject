@@ -4,7 +4,8 @@
                       running, and every 15 min takes the newest piece of the stream's audio, transcribes it with
                       turbo (words, speakers, names from the voiceprints) and puts the whole draft so far on the site
                       (hub features/live.json -> the site's Live page). When the stream ends it does the last piece,
-                      marks the draft "ended" and exits; the normal transcript replaces it (the after-stream check).
+                      marks the draft "ended", then hands off: 30 min after the end it starts the hub's run (download)
+                      and, once the hub has the stream, this PC's "VOD after-stream" task (full transcript + publish).
   live_pc.py status   print the current state
   live_pc.py test VOD [--pieces N]   dry run on a finished VOD as if it were live: N pieces, the draft written to
                       data/live/test-VOD.json only (nothing goes to the hub or the site)
@@ -298,6 +299,47 @@ def finish_stream(d: Path, st: dict, cfg: dict, PR) -> None:
     st["ended"] = True
     save_state(d, st)
     publish(d, st, cfg, PR)
+    if length:
+        handoff(st, st["started"] + length, cfg)
+
+
+AFTER_TASK = "VOD after-stream"     # this PC's after-stream check (runner.py after)
+HANDOFF_MAX_S = 3 * 3600            # only for a stream that ended this recently (not one found after a PC restart)
+
+
+def handoff(st: dict, end_ts: float, cfg: dict) -> None:
+    """Owner, 2026-12-04: get the full transcript started as soon as the hub may download the stream, instead of
+    waiting for the hub's hourly :45 run. Waits until `skip_if_ended_within_hours` (30 min) after the end, starts the
+    hub's run (it downloads the stream; "VOD hub publish"), and when the hub lists the stream as pending, starts this
+    PC's "VOD after-stream" task (transcribe + publish). Gives up after 45 min; the hourly runs then do it as before."""
+    vid = st["vid"]
+    if time.time() - end_ts > HANDOFF_MAX_S:
+        return
+    wait_s = float(cfg.get("skip_if_ended_within_hours", 0.5)) * 3600 + 120   # + 2 min of margin
+    ready = end_ts + wait_s
+    say(f"{vid}: full transcript: asking the hub to download at {dt.datetime.fromtimestamp(ready):%H:%M}",
+        f"live {vid}: ended; hub download at {dt.datetime.fromtimestamp(ready):%H:%M}")
+    while time.time() < ready:
+        if R.STOP_FILE.exists():
+            return
+        time.sleep(30)
+    give_up, last_kick = time.time() + 45 * 60, 0.0
+    while time.time() < give_up and not R.STOP_FILE.exists():
+        pending = R.hub_pending() or []
+        if vid in pending:
+            r = R.run(["schtasks", "/run", "/tn", AFTER_TASK], timeout=60)
+            say(f"{vid}: the hub has it; started '{AFTER_TASK}'" if r.returncode == 0 else
+                f"{vid}: the hub has it, but '{AFTER_TASK}' did not start ({r.stdout.strip()[:120]}); the 15-min check will",
+                f"live {vid}: ended; full transcript started")
+            return
+        if R.hub_exists(f"data/transcripts/{vid}.json"):
+            say(f"{vid}: the full transcript is already in the hub")
+            return
+        if time.time() - last_kick > 10 * 60:   # (re)start the hub's run; Task Scheduler ignores it if one is going
+            R.hub_publish_now()
+            last_kick = time.time()
+        time.sleep(60)
+    say(f"{vid}: the hub had not downloaded it after 45 min; the hourly run will")
 
 
 def cleanup() -> None:
