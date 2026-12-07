@@ -39,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import runner as R   # noqa: E402 - hub helpers (ssh, scp, PATH for ffmpeg); importing runs nothing
 
 CHANNEL_ARCHIVES = "https://www.twitch.tv/hasanabi/videos?filter=archives"
+CHANNEL_LIVE = "https://www.twitch.tv/hasanabi"
 PIECE_S = 15 * 60        # a piece of stream per cycle
 OVERLAP_S = 10           # same as config chunk_overlap_seconds
 LAG_S = 120              # Twitch's in-progress VOD runs a little behind live; stay this far back
@@ -55,17 +56,48 @@ def say(msg: str, status: str | None = None) -> None:
         (R.LOGS / "live-draft-status.txt").write_text(f"{R.now()} {status}\n", encoding="utf-8")
 
 
+_VOD_START: dict[str, float] = {}   # vod id -> its start time (looked up once per VOD)
+
+
+def _vod_start(vid: str) -> float | None:
+    if vid not in _VOD_START:
+        r = R.run([YTDLP, "--no-warnings", "-J", f"https://www.twitch.tv/videos/{vid[1:]}"], timeout=120)
+        try:
+            ts = json.loads(r.stdout).get("timestamp") if r.returncode == 0 else None
+        except ValueError:
+            ts = None
+        if ts is None:
+            return None
+        _VOD_START[vid] = float(ts)
+    return _VOD_START[vid]
+
+
 def live_vod() -> dict | None:
-    """The channel's in-progress VOD ({id, title, timestamp}) or None when not live. Raises on a failed lookup."""
-    r = R.run([YTDLP, "--no-warnings", "--flat-playlist", "--playlist-end", "3", "-J", CHANNEL_ARCHIVES], timeout=120)
+    """The channel's in-progress VOD ({id, title, timestamp}) or None when not live. Raises on a failed lookup.
+
+    2026-12-06 fix: this used to look for an is_live flag in the flat archive listing, but yt-dlp leaves that flag
+    empty there, so every check said "not live" and the 2026-12-05 stream was missed entirely. Now: ask the channel
+    page whether it is live (yt-dlp errors "not currently live" when it is not), then take the newest archive VOD,
+    accepted only if it started within 30 min of the stream (so an older VOD is never taken for the live one)."""
+    r = R.run([YTDLP, "--no-warnings", "-J", CHANNEL_LIVE], timeout=120)
+    if r.returncode != 0:
+        if "not currently live" in (r.stderr or ""):
+            return None
+        raise RuntimeError(f"yt-dlp live check failed: {(r.stderr or '').strip()[:200]}")
+    stream = json.loads(r.stdout)
+    started = float(stream.get("timestamp") or time.time())
+    r = R.run([YTDLP, "--no-warnings", "--flat-playlist", "--playlist-end", "1", "-J", CHANNEL_ARCHIVES], timeout=120)
     if r.returncode != 0:
         raise RuntimeError(f"yt-dlp listing failed: {(r.stderr or '').strip()[:200]}")
-    for e in json.loads(r.stdout).get("entries") or []:
-        if e.get("is_live") or e.get("live_status") == "is_live":
-            vid = str(e["id"])
-            return {"id": vid if vid.startswith("v") else f"v{vid}", "title": e.get("title") or "",
-                    "timestamp": e.get("timestamp") or time.time()}
-    return None
+    entries = json.loads(r.stdout).get("entries") or []
+    if not entries:
+        raise RuntimeError("live, but the channel lists no VODs yet")
+    vid = str(entries[0]["id"])
+    vid = vid if vid.startswith("v") else f"v{vid}"
+    vstart = _vod_start(vid)
+    if vstart is None or abs(vstart - started) > 30 * 60:
+        raise RuntimeError(f"live, but the newest VOD {vid} is not this stream's (yet)")
+    return {"id": vid, "title": entries[0].get("title") or stream.get("title") or "", "timestamp": vstart}
 
 
 def vod_duration(vid: str) -> float | None:
