@@ -19,6 +19,9 @@ State (resumable, survives a restart): data/live/<vod id>/state.json, piece_NNN.
 piece_NNN.npz (speaker embeddings). Logs: logs/live-draft.log, logs/live-draft-status.txt.
 
 GPU: the models are loaded for each piece (~1-2 min of GPU, ~3 GB) and freed after, so the GPU is free in between.
+Each piece runs in its own child process (`live_pc.py piece ...`, 2026-12-07): loading the models in the long-lived
+process leaked ~0.8 GB of CPU memory per piece. live-draft.log gets a memory line per piece (this process before and
+after, and the child's peak).
 If the night/after-stream runner holds the runner lock, the piece waits for the next cycle (they would not both fit
 in 6 GB); the pieces then catch up one after another.
 """
@@ -179,6 +182,44 @@ def transcribe_piece(d: Path, i: int, audio: Path, cfg: dict, PR) -> bool:
     return True
 
 
+def private_gb() -> float:
+    """This process's private memory, GB (what Windows has to back with RAM or the page file)."""
+    try:
+        import psutil
+        mi = psutil.Process().memory_info()
+        return getattr(mi, "private", mi.rss) / 1e9
+    except Exception:   # noqa: BLE001
+        return -1.0
+
+
+def transcribe_in_child(d: Path, i: int, audio: Path) -> bool:
+    """transcribe_piece in a separate Python process that exits afterwards (2026-12-07 leak fix).
+
+    Loading the models anew for every piece inside the long-lived `run` process leaked about 0.8 GB of CPU memory per
+    piece (9.6 GB private after 11 pieces of a stream; freeing the models returned the GPU memory but not all CPU
+    memory). A child process gives everything back to Windows when it exits, so `run` stays small all stream."""
+    p = subprocess.run([sys.executable, str(Path(__file__).resolve()), "piece", str(d), str(i), str(audio)],
+                       timeout=3600)
+    return p.returncode == 0 and (d / f"piece_{i:03d}.json").exists()
+
+
+def piece_main(d: Path, i: int, audio: Path) -> int:
+    """`live_pc.py piece DIR I AUDIO`: the child side of transcribe_in_child."""
+    R.os.environ.update(R.env())
+    sys.path.insert(0, str(R.ROOT / "pipeline"))
+    import process as PR
+    from common import load_config
+    transcribe_piece(d, i, audio, load_config(), PR)
+    try:
+        import psutil
+        mi = psutil.Process().memory_info()
+        say(f"{d.name}: piece {i + 1} child: peak working set {mi.peak_wset / 1e9:.2f} GB, "
+            f"private at exit {mi.private / 1e9:.2f} GB")
+    except Exception:   # noqa: BLE001
+        pass
+    return 0
+
+
 def build_draft(d: Path, st: dict, cfg: dict, PR) -> dict:
     """All pieces so far -> one draft, joined and named the way process.py does a whole VOD."""
     import numpy as np
@@ -240,8 +281,12 @@ def step(d: Path, st: dict, cfg: dict, PR, final_len: float | None) -> bool:
             return False
         say(f"{st['vid']}: piece {i + 1}: transcribing {got / 60:.1f} min", f"live {st['vid']}: piece {i + 1} transcribing")
         t0 = time.time()
-        transcribe_piece(d, i, audio, cfg, PR)
+        before = private_gb()
+        if not transcribe_in_child(d, i, audio):
+            say(f"{st['vid']}: piece {i + 1}: transcription failed; retried next cycle")
+            return False
         audio.unlink(missing_ok=True)
+        say(f"{st['vid']}: piece {i + 1} memory: this process {before:.2f} -> {private_gb():.2f} GB private")
         st["bounds"].append([start, start + got])
         save_state(d, st)
         say(f"{st['vid']}: piece {i + 1} done in {time.time() - t0:.0f} s")
@@ -407,10 +452,13 @@ def test(vid: str, pieces: int) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["run", "status", "test"])
+    ap.add_argument("cmd", choices=["run", "status", "test", "piece"])
     ap.add_argument("vod", nargs="?")
+    ap.add_argument("rest", nargs="*")
     ap.add_argument("--pieces", type=int, default=2)
     a = ap.parse_args()
+    if a.cmd == "piece":   # internal: one piece in a child process (see transcribe_in_child)
+        return piece_main(Path(a.vod), int(a.rest[0]), Path(a.rest[1]))
     if a.cmd == "test":
         return test(a.vod, a.pieces)
     if a.cmd == "status":
