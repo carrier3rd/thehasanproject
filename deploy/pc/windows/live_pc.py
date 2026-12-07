@@ -22,6 +22,8 @@ GPU: the models are loaded for each piece (~1-2 min of GPU, ~3 GB) and freed aft
 Each piece runs in its own child process (`live_pc.py piece ...`, 2026-12-07): loading the models in the long-lived
 process leaked ~0.8 GB of CPU memory per piece. live-draft.log gets a memory line per piece (this process before and
 after, and the child's peak).
+Priority 4 (owner, 2026-12-07): while a heavy job's marker in the heavy_jobs folder in the user's home has a live pid, a cycle
+logs "yielding to <job>" and exits without doing anything; the next cycle after the job ends catches up.
 If the night/after-stream runner holds the runner lock, the piece waits for the next cycle (they would not both fit
 in 6 GB); the pieces then catch up one after another.
 """
@@ -51,6 +53,41 @@ FORMAT = "Audio_Only/audio_only/bestaudio/worst"
 WORK = R.DATA / "live"
 HUB_FILE = "features/live.json"
 YTDLP = str(R.YTDLP)
+
+
+HEAVY_JOBS = Path.home() / "heavy_jobs"   # owner rule 2026-12-07: the live draft is "a priority 4 task"
+
+
+def heavy_job() -> str | None:
+    """The name of a heavy job that is running now, from the heavy_jobs folder in the user's home (*.json markers), or None.
+
+    Owner, 2026-12-07: "turn it off when other things are running, its a priority 4 task". A heavy job writes
+    {"pid", "job", "started", "project"} there (README.md in that folder); while its pid is alive the live draft
+    yields. A marker whose pid is dead, or whose pid now belongs to a process started after the marker (pid reuse),
+    is stale and ignored. Unreadable markers are ignored too: a broken marker must not stop the draft for good."""
+    try:
+        import psutil
+    except ImportError:
+        return None
+    for m in sorted(HEAVY_JOBS.glob("*.json")) if HEAVY_JOBS.is_dir() else []:
+        try:
+            j = json.loads(m.read_text(encoding="utf-8"))
+            proc = psutil.Process(int(j["pid"]))
+            started = dt.datetime.fromisoformat(j["started"]).timestamp() if j.get("started") else None
+            if started is not None and proc.create_time() > started + 120:
+                continue
+            return str(j.get("job") or m.stem)
+        except (psutil.NoSuchProcess, psutil.AccessDenied, ValueError, KeyError, TypeError, OSError):
+            continue
+    return None
+
+
+def yielding() -> bool:
+    """True (and logged) if a heavy job runs: this cycle does nothing, the next one catches up."""
+    job = heavy_job()
+    if job:
+        say(f"yielding to {job} (heavy job running; the live draft is priority 4)", f"yielding to {job}")
+    return bool(job)
 
 
 def say(msg: str, status: str | None = None) -> None:
@@ -314,6 +351,8 @@ def run() -> int:
     import process as PR
     from common import load_config
     cfg = load_config()
+    if yielding():          # before anything: no live check, no catching up, no GPU
+        return 0
     try:
         info = live_vod()
     except (RuntimeError, ValueError) as e:
@@ -343,6 +382,8 @@ def run() -> int:
     say(f"{info['id']}: live ({info['title'][:80]}); following it", f"live {info['id']}: following")
     misses = 0
     while not R.STOP_FILE.exists():
+        if yielding():      # a heavy job started mid-stream: stop; the 15-min task re-checks and catches up after
+            return 0
         did = False
         while step(d, st, cfg, PR, None):
             did = True
