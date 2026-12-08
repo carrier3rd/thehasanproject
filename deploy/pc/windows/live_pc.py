@@ -366,11 +366,18 @@ def run() -> int:
     while not R.STOP_FILE.exists():
         if yielding():      # a heavy job started mid-stream: stop; the 15-min task re-checks and catches up after
             return 0
-        did = False
+        did = yielded = False
         while step(d, st, cfg, PR, None):
             did = True
+            # also between pieces while catching up (2026-12-07: a 10+ piece catch-up after a heavy job ran straight
+            # past a new heavy job's marker for ~25 min, because the check only came once per 15-min cycle)
+            if yielding():
+                yielded = True
+                break
         if did:
             publish(d, st, cfg, PR)
+        if yielded:
+            return 0
         time.sleep(CHECK_S)
         try:
             now_live = live_vod()

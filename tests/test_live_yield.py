@@ -62,3 +62,23 @@ def test_run_yields_before_doing_anything(monkeypatch, tmp_path):
     monkeypatch.setattr(L.R, "env", lambda: {})
     assert L.run() == 0
     assert logs and logs[0].startswith("yielding to socialscope sitewide_june_score")
+
+
+def test_catch_up_stops_between_pieces(monkeypatch, tmp_path):
+    """2026-12-07: a long catch-up ran past a new heavy job's marker; the check now also comes after each piece."""
+    checks = iter([None, None, "new heavy job"])   # top of run(), top of the loop, after piece 1
+    monkeypatch.setattr(L, "heavy_job", lambda: next(checks))
+    monkeypatch.setattr(L, "say", lambda msg, status=None: None)
+    monkeypatch.setattr(L, "WORK", tmp_path / "live")
+    monkeypatch.setattr(L.R, "LOGS", tmp_path)
+    monkeypatch.setattr(L.R, "STOP_FILE", tmp_path / "STOP")
+    monkeypatch.setattr(L.R, "env", lambda: {})
+    monkeypatch.setattr(L, "live_vod", lambda: {"id": "v1", "title": "t"})
+    monkeypatch.setattr(L, "load_state", lambda d, info: {"vid": "v1", "ended": False, "started": 0})
+    monkeypatch.setattr(L, "save_state", lambda d, st: None)
+    pieces, published = [], []
+    monkeypatch.setattr(L, "step", lambda *a: pieces.append(1) or len(pieces) < 10)   # a 10-piece backlog
+    monkeypatch.setattr(L, "publish", lambda *a: published.append(1))
+    monkeypatch.setattr(L.time, "sleep", lambda s: pytest.fail("must not wait for the next check"))
+    assert L.run() == 0
+    assert len(pieces) == 1 and published == [1]   # the finished piece is still published
