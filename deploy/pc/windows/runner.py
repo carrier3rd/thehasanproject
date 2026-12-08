@@ -17,6 +17,11 @@ What the old scripts did, and where it is now:
   live.sh              -> status_loop()      one line every ~2 min in logs/live-status.log
   night_runner/run_now -> main()             the stop time; the Windows scheduled tasks start this script
 Everything is resumable: a VOD cut off part-way starts again from its beginning next run.
+
+Priority 4 (owner, 2026-12-07, "yeah they are prio 4 also"): like the live draft, these runs yield to a heavy job
+(a live marker in the heavy_jobs folder in the user's home, see heavy_job()). The job in progress is never cut off;
+the check comes before each VOD, the clip check and each older video. `after`: it exits and the next 15-min check
+catches up. `run` (night / run now): it waits, checking every minute, until the heavy job ends or the stop time.
 """
 from __future__ import annotations
 
@@ -64,6 +69,56 @@ os.environ["PATH"] = os.pathsep.join(_extra + [os.environ.get("PATH", "")])
 
 stop = threading.Event()
 state = {"job": "idle", "vod": "", "started": 0.0, "est_min": 0, "paused": False, "proc": None}
+
+
+# ---------------------------------------------------------------- priority 4: yield to heavy jobs (owner 2026-12-07)
+HEAVY_JOBS = Path.home() / "heavy_jobs"   # markers {"pid", "job", "started", "project"}; README.md in that folder
+
+
+def heavy_job(folder: Path | None = None) -> str | None:
+    """The name of a heavy job that is running now, from the *.json markers in `folder` (default HEAVY_JOBS), or None.
+
+    Owner, 2026-12-07: the live draft is "a priority 4 task" ("turn it off when other things are running"), and the
+    after-stream and night runs too ("yeah they are prio 4 also"). A marker whose pid is dead, or whose pid now
+    belongs to a process started more than 2 min after the marker (pid reuse), is stale and ignored. Unreadable
+    markers are ignored too: a broken marker must not stop transcription for good."""
+    folder = HEAVY_JOBS if folder is None else folder
+    for m in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        try:
+            j = json.loads(m.read_text(encoding="utf-8"))
+            proc = psutil.Process(int(j["pid"]))
+            started = dt.datetime.fromisoformat(j["started"]).timestamp() if j.get("started") else None
+            if started is not None and proc.create_time() > started + 120:
+                continue
+            return str(j.get("job") or m.stem)
+        except (psutil.NoSuchProcess, psutil.AccessDenied, ValueError, KeyError, TypeError, OSError):
+            continue
+    return None
+
+
+YIELD_POLL = 60   # seconds between checks while a night/run-now runner waits for a heavy job
+mode = {"after": False}   # set by main(): the after-stream check exits instead of waiting
+
+
+def clear_to_go(logname: str, status: str | None = None) -> bool:
+    """Before each unit of GPU work: True to go on. While a heavy job runs, the after-stream check returns False (it
+    exits; the next 15-min check catches up) and the night/run-now runner waits until the job ends (True) or the
+    stop time / a stop request comes first (False)."""
+    job = heavy_job()
+    if not job:
+        return not stop.is_set()
+    if mode["after"]:
+        log(logname, f"yielding to {job} (heavy job running; transcription is priority 4); the next check catches up", status)
+        return False
+    log(logname, f"waiting for {job} to finish (heavy job running; transcription is priority 4)", status)
+    state.update(job=f"waiting for {job}", vod="", proc=None)
+    waited = time.time()
+    while job:
+        if stop.wait(YIELD_POLL):
+            return False
+        job = heavy_job()
+    log(logname, f"heavy job done after {int((time.time() - waited) / 60)} min wait; going on", status)
+    return not stop.is_set()
 
 
 def now() -> str:
@@ -277,7 +332,7 @@ def backfill(skip: set[str] = frozenset()) -> tuple[list[str], str | None]:
         return done, None
     say(f"windows backfill: {len(ids)} VOD(s) pending: {' '.join(ids)}")
     for vid in ids:
-        if stop.is_set():
+        if stop.is_set() or not clear_to_go("pc-backfill.log", "pc-status.txt"):
             return done, None
         if hub_exists(f"data/transcripts/{vid}.json"):
             say(f"{vid} already in the hub, skipping")
@@ -351,6 +406,8 @@ CLIPCHECK_MIN = float(os.environ.get("CLIPCHECK_MINUTES", 60))
 def clipcheck(until: dt.datetime | None) -> None:
     """Re-hear new site clips with large-v3 (clipcheck_pc.py; owner 2026-12-03). After the backfill, before older."""
     say = lambda m: log("pc-backfill.log", m, "pc-status.txt")
+    if not clear_to_go("pc-backfill.log", "pc-status.txt"):
+        return
     say(f"clip check: up to {CLIPCHECK_MIN:g} min")
     args = [str(PY), str(Path(__file__).resolve().parent / "clipcheck_pc.py"), "run", "--minutes", f"{CLIPCHECK_MIN:g}"]
     if until:
@@ -475,6 +532,8 @@ def older() -> None:
     ready = lambda y: (OLDER / "audio" / f"yt_{y}.opus").exists() or (DATA / "audio" / f"yt_{y}.opus").exists()
     tried: set[str] = set()
     while not stop.is_set():
+        if not clear_to_go("older-transcribe.log", "older-status.txt"):   # priority 4: the downloads go on meanwhile
+            return
         # new livestreams always come first (owner, 2026-11-20): before every older video, ask the hub whether a
         # new stream is waiting and transcribe it first. A stream that backfill could not finish is not retried in
         # this run, so a broken copy can't stall the older queue.
@@ -618,17 +677,19 @@ def main() -> None:
         print("stop requested; the runner exits within a few seconds")
         return
 
-    after_mode = a.cmd == "after"
+    after_mode = mode["after"] = a.cmd == "after"
     until = deadline(a.until) if a.until else None
     if after_mode:
         skip = failed_today()
         ids = hub_pending()
         todo = [i for i in ids or [] if i not in skip]
+        job = heavy_job() if todo else None
         (LOGS / "after-status.txt").write_text(
             f"{now()} after-stream check: " + ("hub's pending.py failed" if ids is None else
-            f"{len(todo)} stream(s) to transcribe" + (f" ({len(skip)} skipped: failed today)" if skip else "")) + "\n",
+            f"{len(todo)} stream(s) to transcribe" + (f" ({len(skip)} skipped: failed today)" if skip else "")
+            + (f"; yielding to {job} (priority 4)" if job else "")) + "\n",
             encoding="utf-8")
-        if not todo:
+        if not todo or job:
             return
 
     lock = open(LOGS / "runner.lock", "w")

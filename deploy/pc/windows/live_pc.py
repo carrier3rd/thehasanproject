@@ -59,27 +59,9 @@ HEAVY_JOBS = Path.home() / "heavy_jobs"   # owner rule 2026-12-07: the live draf
 
 
 def heavy_job() -> str | None:
-    """The name of a heavy job that is running now, from the heavy_jobs folder in the user's home (*.json markers), or None.
-
-    Owner, 2026-12-07: "turn it off when other things are running, its a priority 4 task". A heavy job writes
-    {"pid", "job", "started", "project"} there (README.md in that folder); while its pid is alive the live draft
-    yields. A marker whose pid is dead, or whose pid now belongs to a process started after the marker (pid reuse),
-    is stale and ignored. Unreadable markers are ignored too: a broken marker must not stop the draft for good."""
-    try:
-        import psutil
-    except ImportError:
-        return None
-    for m in sorted(HEAVY_JOBS.glob("*.json")) if HEAVY_JOBS.is_dir() else []:
-        try:
-            j = json.loads(m.read_text(encoding="utf-8"))
-            proc = psutil.Process(int(j["pid"]))
-            started = dt.datetime.fromisoformat(j["started"]).timestamp() if j.get("started") else None
-            if started is not None and proc.create_time() > started + 120:
-                continue
-            return str(j.get("job") or m.stem)
-        except (psutil.NoSuchProcess, psutil.AccessDenied, ValueError, KeyError, TypeError, OSError):
-            continue
-    return None
+    """The running heavy job's name, or None: runner.heavy_job() on HEAVY_JOBS (shared with the after-stream and
+    night runs since 2026-12-07; the marker rules are there)."""
+    return R.heavy_job(HEAVY_JOBS)
 
 
 def yielding() -> bool:
