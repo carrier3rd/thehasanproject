@@ -70,3 +70,33 @@ def test_after_check_exits_before_the_lock(monkeypatch, quiet, tmp_path):
     R.main()
     assert "yielding to big run" in (tmp_path / "after-status.txt").read_text(encoding="utf-8")
     assert not (tmp_path / "runner.lock").exists()
+
+
+def _marker(folder, name, pid, **kw):
+    import json
+    folder.mkdir(exist_ok=True)
+    (folder / f"{name}.json").write_text(json.dumps({"pid": pid, "job": name, **kw}), encoding="utf-8")
+
+
+def test_priority_field(monkeypatch, tmp_path):
+    """heavy_jobs/README.md "Priority field": wait only for priority 1-3; no field counts as 2."""
+    import os
+    monkeypatch.setattr(R, "HEAVY_JOBS", tmp_path)
+    _marker(tmp_path, "a_ours", os.getpid(), priority=4)
+    assert R.heavy_job() is None                      # our own priority-4 markers never block us
+    _marker(tmp_path, "b_extra", os.getpid(), priority=3)
+    assert R.heavy_job() == "b_extra"
+    (tmp_path / "b_extra.json").unlink()
+    _marker(tmp_path, "c_old", os.getpid())           # no priority field = 2
+    assert R.heavy_job() == "c_old"
+
+
+def test_marker_written_and_dropped(monkeypatch, tmp_path):
+    import json
+    monkeypatch.setattr(R, "HEAVY_JOBS", tmp_path / "hj")
+    m = R.write_marker("vod_x", "vod-archive test", 6, "soon", "owner override")
+    j = json.loads(m.read_text(encoding="utf-8"))
+    assert j["priority"] == 4 and j["expected_peak_gb"] == 6 and j["note"] == "owner override"
+    assert R.heavy_job() is None                      # it doesn't block our other jobs
+    R.drop_marker(m)
+    assert not m.exists()

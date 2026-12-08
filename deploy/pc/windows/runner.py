@@ -75,8 +75,15 @@ state = {"job": "idle", "vod": "", "started": 0.0, "est_min": 0, "paused": False
 HEAVY_JOBS = Path.home() / "heavy_jobs"   # markers {"pid", "job", "started", "project"}; README.md in that folder
 
 
+MY_PRIORITY = 4   # all vod-archive transcription (live draft, after-stream, night): "always yields"
+
+
 def heavy_job(folder: Path | None = None) -> str | None:
     """The name of a heavy job that is running now, from the *.json markers in `folder` (default HEAVY_JOBS), or None.
+
+    Priority field (agreed with socialscope 2026-12-07, heavy_jobs/README.md): 1 scoring, 2 development, 3 extras,
+    4 always yields. We wait only for markers of a strictly higher priority (smaller number) than MY_PRIORITY; a
+    marker without "priority" counts as 2. So our own priority-4 markers never block each other.
 
     Owner, 2026-12-07: the live draft is "a priority 4 task" ("turn it off when other things are running"), and the
     after-stream and night runs too ("yeah they are prio 4 also"). A marker whose pid is dead, or whose pid now
@@ -86,6 +93,8 @@ def heavy_job(folder: Path | None = None) -> str | None:
     for m in sorted(folder.glob("*.json")) if folder.is_dir() else []:
         try:
             j = json.loads(m.read_text(encoding="utf-8"))
+            if float(j.get("priority", 2)) >= MY_PRIORITY:
+                continue
             proc = psutil.Process(int(j["pid"]))
             started = dt.datetime.fromisoformat(j["started"]).timestamp() if j.get("started") else None
             if started is not None and proc.create_time() > started + 120:
@@ -94,6 +103,34 @@ def heavy_job(folder: Path | None = None) -> str | None:
         except (psutil.NoSuchProcess, psutil.AccessDenied, ValueError, KeyError, TypeError, OSError):
             continue
     return None
+
+
+def write_marker(name: str, job: str, peak_gb: float, expected_end: str, note: str | None = None) -> Path | None:
+    """Our own priority-4 marker in HEAVY_JOBS (README there), so other sessions see our load. Remove with
+    drop_marker(). Never fails the job: a marker that can't be written is only skipped."""
+    m = HEAVY_JOBS / f"{name}.json"
+    rec = {"pid": os.getpid(), "job": job, "project": "vod-archive", "session": "vod-archive",
+           "started": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+           "expected_peak_gb": peak_gb, "expected_end": expected_end, "priority": MY_PRIORITY}
+    if note:
+        rec["note"] = note
+    try:
+        HEAVY_JOBS.mkdir(exist_ok=True)
+        tmp = m.with_suffix(".tmp")
+        tmp.write_text(json.dumps(rec), encoding="utf-8")
+        tmp.replace(m)
+        return m
+    except OSError:
+        return None
+
+
+def drop_marker(m: Path | None) -> None:
+    """Delete our marker, only if it is still ours (same pid)."""
+    try:
+        if m and m.exists() and json.loads(m.read_text(encoding="utf-8")).get("pid") == os.getpid():
+            m.unlink()
+    except (OSError, ValueError):
+        pass
 
 
 YIELD_POLL = 60   # seconds between checks while a night/run-now runner waits for a heavy job
@@ -705,6 +742,10 @@ def main() -> None:
                 return
             time.sleep(30)
     STOP_FILE.unlink(missing_ok=True)
+    marker = (write_marker("vod_after_stream", f"vod-archive after-stream transcript {' '.join(todo)}", 6,
+                           "~40 min per stream (turbo)") if after_mode else
+              write_marker("vod_night_run", "vod-archive night transcription", 6,
+                           until.isoformat(timespec="minutes") if until else "when the queues finish"))
     log("night-runner.log", f"after-stream run start (pid {os.getpid()}): {' '.join(todo)}" if after_mode else
         f"windows runner start (pid {os.getpid()}), until {until:%F %H:%M}" if until
         else f"windows runner start (pid {os.getpid()}), no stop time")
@@ -746,6 +787,7 @@ def main() -> None:
         for f in ("pc-status.txt", "older-status.txt"):
             (LOGS / f).write_text(msg + "\n", encoding="utf-8")
         STOP_FILE.unlink(missing_ok=True)
+        drop_marker(marker)
         log("night-runner.log", f"{'after-stream run' if after_mode else 'windows runner'} end ({msg})")
 
 

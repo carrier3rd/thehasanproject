@@ -58,6 +58,9 @@ YTDLP = str(R.YTDLP)
 HEAVY_JOBS = Path.home() / "heavy_jobs"   # owner rule 2026-12-07: the live draft is "a priority 4 task"
 
 
+OVERRIDE_NOTE: str | None = None   # set by live_now.py ("owner override") for the marker
+
+
 def heavy_job() -> str | None:
     """The running heavy job's name, or None: runner.heavy_job() on HEAVY_JOBS (shared with the after-stream and
     night runs since 2026-12-07; the marker rules are there)."""
@@ -362,6 +365,16 @@ def run() -> int:
     st = load_state(d, info)
     save_state(d, st)
     say(f"{info['id']}: live ({info['title'][:80]}); following it", f"live {info['id']}: following")
+    marker = R.write_marker("vod_live_draft", f"vod-archive live draft {info['id']}", 6.5,
+                            "when the stream ends (+ hand-off ~45 min)", OVERRIDE_NOTE)
+    try:
+        return follow(d, st, cfg, PR)
+    finally:
+        R.drop_marker(marker)
+
+
+def follow(d: Path, st: dict, cfg: dict, PR) -> int:
+    """Follow a live stream piece by piece until it ends (then finish_stream) or we yield / are stopped."""
     misses = 0
     while not R.STOP_FILE.exists():
         if yielding():      # a heavy job started mid-stream: stop; the 15-min task re-checks and catches up after
