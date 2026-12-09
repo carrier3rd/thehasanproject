@@ -13,6 +13,12 @@ sys.path.insert(0, str(REPO / "deploy" / "pc" / "windows"))
 import runner as R  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def no_real_markers(monkeypatch, tmp_path):
+    """Never touch the real heavy_jobs folder (2026-12-08: a test deleted the live draft's real marker mid-stream)."""
+    monkeypatch.setattr(R, "HEAVY_JOBS", tmp_path / "heavy_jobs_test")
+
+
 @pytest.fixture
 def quiet(monkeypatch, tmp_path):
     logs = []

@@ -365,7 +365,7 @@ def run() -> int:
     st = load_state(d, info)
     save_state(d, st)
     say(f"{info['id']}: live ({info['title'][:80]}); following it", f"live {info['id']}: following")
-    marker = R.write_marker("vod_live_draft", f"vod-archive live draft {info['id']}", 6.5,
+    marker = R.write_marker("vod_live_draft", f"vod-archive live draft {info['id']}", 9,
                             "when the stream ends (+ hand-off ~45 min)", OVERRIDE_NOTE)
     try:
         return follow(d, st, cfg, PR)

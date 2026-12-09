@@ -16,6 +16,14 @@ sys.path.insert(0, str(REPO / "deploy" / "pc" / "windows"))
 import live_pc as L  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def no_real_markers(monkeypatch, tmp_path):
+    """Never touch the real heavy_jobs folder. 2026-12-08: test_catch_up_stops_between_pieces ran run() -> write_marker
+    -> drop_marker on the real folder, overwrote the live draft's vod_live_draft.json and deleted it mid-stream."""
+    monkeypatch.setattr(L.R, "HEAVY_JOBS", tmp_path / "heavy_jobs_test")
+    monkeypatch.setattr(L, "HEAVY_JOBS", tmp_path / "heavy_jobs_test")
+
+
 def marker(folder: Path, name: str, pid, started: str | None = None):
     folder.mkdir(exist_ok=True)
     (folder / f"{name}.json").write_text(json.dumps({"pid": pid, "job": name, "started": started,
