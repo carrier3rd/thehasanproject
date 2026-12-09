@@ -650,6 +650,10 @@ def test_blindspot_why_track_record_and_checked_note(feat, monkeypatch):
     assert w["stake"] == "good_for_critics_targets" and w["cites"] == [1] and len(calls) == 2
     features.blindspot_why(cfg, st, ["b"], by_id, details)       # cached: asks nothing
     assert len(calls) == 2
+    assert features.why_status({"status": "late", "peak": "2026-10-14", "late": {"days_after_peak": 5, "first": "2026-10-19"}}) \
+        .startswith("Status: covered late") and "5 days after" in features.why_status(
+            {"status": "late", "peak": "2026-10-14", "late": {"days_after_peak": 5, "first": "2026-10-19"}})
+    assert features.why_status(None).startswith("Status: blindspot")
     # the check rejects it and gives no fixed text: the card shows the track record only
     verdict = {"ok": False, "problems": "motive claim", "stake": "none", "side": "", "text": ""}
     details["b"]["summary"] = "s2"                               # new evidence: asked again

@@ -1697,7 +1697,7 @@ def check_blindspots(cfg, st: dict, con, stories: dict, cands: dict[str, dict], 
 # subject, and whether the story was bad press for his side or good press for people he criticises. The track record
 # (related stories he covered, with minutes and his own quotes) is taken from the archive's data; Claude only writes
 # the explanation from it, and a second Claude check confirms every claim against that evidence before it is shown.
-WHY_VERSION = 2
+WHY_VERSION = 3
 WHY_SIDE = """His side, as the archive's owner defines it:
 - his orbit and the politicians and groups he is close to (listed below when there are any);
 - the left broadly: progressives, socialists, DSA and similar groups and politicians;
@@ -1726,6 +1726,9 @@ divide as the actor). Return:
   words (hypocrite, conveniently, suspiciously). Not hypocrisy: running his channel (moderating chat, platform
   rules); not his own view: his analysis of what someone else decided. If there is no relevant evidence, say only
   that the archive has no earlier coverage of this subject to compare it with.
+  The status line says whether he never covered the story while it was in the news (blindspot) or covered it only
+  later (covered late): for a late one say he covered it only later, never that he did not cover it. Write dates
+  like "Nov 5, 2026" and times over 90 minutes in hours ("13.2 hours").
 - cites: the evidence numbers the text relies on."""
 WHY_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["stake", "side", "text", "cites"],
               "properties": {"stake": {"type": "string", "enum": ["bad_for_his_side", "good_for_critics_targets", "none"]},
@@ -1800,14 +1803,24 @@ def track_record(st: dict, sid: str, by_id: dict, details: dict, theme_of: dict)
             [item(o, sh, "mirror") for o, sh in top(mir, st["bswhy_mirror"])])
 
 
-def why_requests(st: dict, story: dict, tag: dict | None, record: list[dict], orbit: list[dict]) -> tuple[str, tuple]:
+def why_status(ev: dict | None) -> str:
+    """The card's verdict in one line, so the note never says 'not covered' about a story he covered late."""
+    ev = ev or {}
+    if ev.get("status") == "late" and (ev.get("late") or {}).get("days_after_peak") is not None:
+        return (f"Status: covered late. He did not cover it while it peaked on Reddit ({ev.get('peak')}); he covered it "
+                f"{ev['late']['days_after_peak']} days after the peak, from {ev['late'].get('first')}.")
+    return f"Status: blindspot. He did not cover it while it was in the news (Reddit peak {ev.get('peak')})."
+
+
+def why_requests(st: dict, story: dict, tag: dict | None, record: list[dict], orbit: list[dict],
+                 status: str = "") -> tuple[str, tuple]:
     ev = "\n".join(f"#{i} [{r['kind']}] {r['title']} | {r['minutes']} min | {r['first']} to {r['last']}" +
                    (f" | shares the name: {', '.join(r['shared'])}" if r.get("shared") else "") +
                    "".join(f"\n    {p['date']}: {p['position']} (his words: \"{(p['quote'] or '')[:300]}\")" for p in r["said"])
                    for i, r in enumerate(record)) or "(no earlier coverage in the archive)"
     who = "; ".join(f"{o['name']} ({o['group']})" for o in orbit if o["group"] in ("orbit", "proximity")) or "(none listed)"
     tg = f"\nWho did what: {tag.get('actor') or 'no state actor'} ({tag.get('actor_bloc')}), {tag.get('event_type')}" if tag else ""
-    user = (f"Blindspot story: {story['title']}\nSummary: {story['summary']}{tg}\n\nHis orbit and proximity list: {who}\n\n"
+    user = (f"Blindspot story: {story['title']}\nSummary: {story['summary']}{tg}\n{status}\n\nHis orbit and proximity list: {who}\n\n"
             f"Evidence (stories he did cover):\n{ev}")
     return user, (reel.h("bswhy", WHY_VERSION, st["model"], WHY_RUBRIC, user), WHY_RUBRIC, user, WHY_SCHEMA)
 
@@ -1821,7 +1834,8 @@ def blindspot_why(cfg, st: dict, sids: list[str], by_id: dict, details: dict, ru
     out = {}
     for sid in sids:
         record = track_record(st, sid, by_id, details, theme_of)
-        user, req = why_requests(st, details[sid], by_id[sid].get("tags"), record, orbit)
+        user, req = why_requests(st, details[sid], by_id[sid].get("tags"), record, orbit,
+                                 why_status(by_id[sid].get("evidence")))
         res = {"record": record, "stake": None, "side": "", "text": "", "cites": []}
         out[sid] = res
         if budget > 0 and not reel.usable(reel.cache_get(cfg, "bswhy", req[0])):
