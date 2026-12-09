@@ -92,7 +92,7 @@ def heavy_job(folder: Path | None = None) -> str | None:
     folder = HEAVY_JOBS if folder is None else folder
     for m in sorted(folder.glob("*.json")) if folder.is_dir() else []:
         try:
-            j = json.loads(m.read_text(encoding="utf-8"))
+            j = json.loads(m.read_text(encoding="utf-8-sig"))   # utf-8-sig: PowerShell 5 writes a BOM (2026-12-08 miss)
             if float(j.get("priority", 2)) >= MY_PRIORITY:
                 continue
             proc = psutil.Process(int(j["pid"]))
@@ -127,7 +127,7 @@ def write_marker(name: str, job: str, peak_gb: float, expected_end: str, note: s
 def drop_marker(m: Path | None) -> None:
     """Delete our marker, only if it is still ours (same pid)."""
     try:
-        if m and m.exists() and json.loads(m.read_text(encoding="utf-8")).get("pid") == os.getpid():
+        if m and m.exists() and json.loads(m.read_text(encoding="utf-8-sig")).get("pid") == os.getpid():
             m.unlink()
     except (OSError, ValueError):
         pass

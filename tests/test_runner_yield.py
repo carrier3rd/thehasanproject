@@ -100,3 +100,16 @@ def test_marker_written_and_dropped(monkeypatch, tmp_path):
     assert R.heavy_job() is None                      # it doesn't block our other jobs
     R.drop_marker(m)
     assert not m.exists()
+
+
+def test_marker_with_bom_counts(monkeypatch, tmp_path):
+    """2026-12-08: socialscope's markers, written by PowerShell 5, began with a UTF-8 BOM; json.loads rejected them,
+    so the live draft never yielded to two priority-2 runs (16:44-19:01)."""
+    import datetime as dt
+    import json
+    import os
+    monkeypatch.setattr(R, "HEAVY_JOBS", tmp_path)
+    rec = {"pid": os.getpid(), "job": "bom run", "priority": 2,
+           "started": dt.datetime.now().astimezone().isoformat(timespec="seconds")}
+    (tmp_path / "bom.json").write_bytes(b"\xef\xbb\xbf" + json.dumps(rec).encode("utf-8"))
+    assert R.heavy_job() == "bom run"
