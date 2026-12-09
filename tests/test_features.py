@@ -593,3 +593,60 @@ def test_a_pair_found_by_a_story_and_its_theme_is_checked_once(feat):
     features.publish_receipts(cfg)
     [pub] = published(cfg, "receipts")["receipts"]
     assert pub["id"] == r["id"] and "theme" not in pub and pub["story_title"] == "Rent control fight"
+
+
+def test_blindspot_why_track_record_and_checked_note(feat, monkeypatch):
+    """Owner, 2026-12-09: each blindspot says why it stands out, from his own past coverage. The track record is data
+    (same theme or keyword = related; same kind of event with the other bloc acting = mirror; 3+ minutes only); the
+    note is written by Claude and shown only once a second check approves or corrects it."""
+    cfg, _ = feat
+    st = features.settings(cfg)
+    features.save_json(features.themes_path(cfg), {"themes": {"t1": {"title": "Democratic establishment", "summary": "x"}},
+                                                   "assigned": {"b": "t1", "r1": "t1"}})
+    pos = lambda q: [{"position": "He criticises Newsom.", "quote": q, "date": "2026-10-02", "video_id": "v1001", "t": 50.0}]
+    S = lambda sid, title, m, tags=None: {"id": sid, "title": title, "hasan_minutes": m, "first": "2026-10-01",
+                                          "last": "2026-10-03", "tags": tags}
+    war = lambda bloc: {"world_event": True, "event_type": "war_or_invasion", "actor": "x", "actor_bloc": bloc, "target": "y"}
+    by_id = {"b": S("b", "Newsom commutes death sentences", 0, war("us_and_allies")),
+             "r1": S("r1", "Prop 50 campaign", 40), "r2": S("r2", "Newsom podcast", 12), "r3": S("r3", "Newsom tweet", 2),
+             "m1": S("m1", "Russia strikes Kyiv", 25, war("not_us_allied")), "m2": S("m2", "Israel strikes", 30, war("us_and_allies")),
+             "x": S("x", "GTA VI trailer", 90)}
+    details = {k: {"title": v["title"], "summary": "s", "keywords": ["Newsom"] if k in ("b", "r2", "r3") else ["other"],
+                   "all_positions": pos("Newsom is a ghoul") if k == "r1" else []} for k, v in by_id.items()}
+    rec = features.track_record(st, "b", by_id, details, features.themes_state(cfg)["assigned"])
+    assert [(r["id"], r["kind"]) for r in rec] == [("r1", "related"), ("r2", "related"), ("m1", "mirror")]
+    assert rec[0]["said"][0]["quote"] == "Newsom is a ghoul"
+
+    verdict = {"ok": False, "problems": "minutes wrong", "stake": "good_for_critics_targets",
+               "side": "establishment Democrats such as Gavin Newsom", "text": "He spent 40 min on Prop 50 (Oct 1-3)."}
+    calls = []
+
+    def run(args, input=None, **kw):
+        system = args[args.index("--system-prompt") + 1]
+        calls.append(system[:20])
+        if system == features.WHY_RUBRIC:
+            assert "#0 [related] Prop 50 campaign | 40 min" in input and "Newsom is a ghoul" in input
+            body = {"stake": "good_for_critics_targets", "side": "Newsom", "text": "He spent 400 min on Prop 50.", "cites": [0, 7, "x"]}
+        elif system == features.WHYCK_RUBRIC:
+            body = verdict
+        else:
+            raise AssertionError(system[:60])
+        out = {"type": "result", "subtype": "success", "is_error": False, "result": json.dumps(body),
+               "structured_output": body, "stop_reason": "end_turn"}
+        return NS(returncode=0, stdout=json.dumps(out) + "\n", stderr="")
+    monkeypatch.setattr("subprocess.run", run)
+    w = features.blindspot_why(cfg, st, ["b"], by_id, details)["b"]
+    assert w["text"] == "He spent 40 min on Prop 50 (Oct 1-3)." and w["checked"] == "corrected"
+    assert w["stake"] == "good_for_critics_targets" and w["cites"] == [0] and len(calls) == 2
+    features.blindspot_why(cfg, st, ["b"], by_id, details)       # cached: asks nothing
+    assert len(calls) == 2
+    # the check rejects it and gives no fixed text: the card shows the track record only
+    verdict = {"ok": False, "problems": "motive claim", "stake": "none", "side": "", "text": ""}
+    details["b"]["summary"] = "s2"                               # new evidence: asked again
+    w = features.blindspot_why(cfg, st, ["b"], by_id, details)["b"]
+    assert w["text"] == "" and w["stake"] is None and len(w["record"]) == 3
+    # no Claude allowed (usage limit night): track record only, nothing asked
+    details["b"]["summary"] = "s3"
+    n = len(calls)
+    w = features.blindspot_why(cfg, st, ["b"], by_id, details, run_claude=False)["b"]
+    assert w["text"] == "" and len(calls) == n

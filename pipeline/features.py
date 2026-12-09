@@ -69,6 +69,8 @@ DEFAULTS = {
     "blindspot_max_said_on_days": 2, "blindspot_max_said": 6,
     "bspost_effort": "medium", "bscheck_effort": "medium", "bspost_batch": 150, "bscheck_batch": 20,
     "blindspot_max_requests": 40,
+    # why each blindspot stands out against his own past coverage (owner, 2026-12-09): Opus writes it, Opus checks it
+    "bswhy_effort": "high", "bswhyck_effort": "high", "bswhy_max_requests": 12, "bswhy_related": 10, "bswhy_mirror": 5,
     # owner, Nov 28: from the days with comment data on, comments in the matched threads are the main volume measure
     # (the same news is posted many times); see volume(). A story he covered substantively more than
     # `late_after_days` after its Reddit peak is "covered late", not a blindspot.
@@ -1690,6 +1692,143 @@ def check_blindspots(cfg, st: dict, con, stories: dict, cands: dict[str, dict], 
     return results
 
 
+# ---------------------------------------------------------------- why a blindspot stands out (owner, 2026-12-09)
+# A blindspot card explains why he would have been expected to cover the story, from his own past coverage of the same
+# subject, and whether the story was bad press for his side or good press for people he criticises. The track record
+# (related stories he covered, with minutes and his own quotes) is taken from the archive's data; Claude only writes
+# the explanation from it, and a second Claude check confirms every claim against that evidence before it is shown.
+WHY_VERSION = 1
+WHY_SIDE = """His side, as the archive's owner defines it:
+- his orbit and the politicians and groups he is close to (listed below when there are any);
+- the left broadly: progressives, socialists, DSA and similar groups and politicians;
+- in world stories, the governments and armed groups not allied with the US (Russia, China, Iran, Venezuela, Cuba,
+  Hamas, Hezbollah and so on), which he is often accused of going easy on.
+People he criticises are whoever his own quotes in the evidence show him criticising (for example establishment
+Democrats such as Gavin Newsom). Do not assume he criticises someone unless a quote or story in the evidence shows it."""
+WHY_RUBRIC = f"""You write one short note for a neutral public archive of HasanAbi's (Hasan Piker's) streams. The archive
+has confirmed a "blindspot": a big political or world story that the general-audience subreddits talked about a lot
+on days he streamed, while he did not cover it. The note says why a viewer would have expected him to cover it, using
+only his own past coverage given as numbered evidence.
+
+{BS_RULES}
+
+{WHY_SIDE}
+
+Evidence items are stories he did cover (minutes on stream, dates, and his own quoted views), marked [related] (same
+subject or the same people) or [mirror] (the same kind of event with the other side of the US-allied / not US-allied
+divide as the actor). Return:
+- stake: bad_for_his_side if the story reflects badly on his side; good_for_critics_targets if it reflects well on
+  someone the evidence shows him criticising; none if neither, or if the evidence does not show it.
+- side: who, in a few plain words (e.g. "establishment Democrats such as Gavin Newsom"); empty when stake is none.
+- text: two or three plain sentences. Say what he covered on this subject (with the minutes and dates as given) and
+  how this story compares. Facts from the evidence only. Never claim to know his motive and never say he hid,
+  buried or ignored it on purpose; say what he covered and what he did not, and let the reader judge. No judgement
+  words (hypocrite, conveniently, suspiciously). Not hypocrisy: running his channel (moderating chat, platform
+  rules); not his own view: his analysis of what someone else decided. If there is no relevant evidence, say only
+  that the archive has no earlier coverage of this subject to compare it with.
+- cites: the evidence numbers the text relies on."""
+WHY_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["stake", "side", "text", "cites"],
+              "properties": {"stake": {"type": "string", "enum": ["bad_for_his_side", "good_for_critics_targets", "none"]},
+                             "side": {"type": "string"}, "text": {"type": "string"},
+                             "cites": {"type": "array", "items": {"type": "integer"}}}}
+WHYCK_RUBRIC = f"""You check a short note before a neutral public archive of HasanAbi's (Hasan Piker's) streams publishes
+it under a confirmed blindspot (a big story he did not cover). You get the story, the numbered evidence the note was
+written from (stories he did cover, with minutes, dates and his own quotes) and the note.
+
+{BS_RULES}
+
+{WHY_SIDE}
+
+Approve it (ok true) only if every fact in it (minutes, dates, what he said, who he criticised) is in the evidence, the
+stake follows from the evidence (bad press for his side, or good press for someone a quote shows him criticising), and
+it never claims to know his motive or uses judgement words. If it is fixable, give the corrected note in text (and the
+corrected stake and side); if the stake itself is not supported, return stake none, side empty, and a text that only
+says what he covered on this subject. problems: a few words on what was wrong, or empty."""
+WHYCK_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["ok", "problems", "stake", "side", "text"],
+                "properties": {"ok": {"type": "boolean"}, "problems": {"type": "string"},
+                               "stake": {"type": "string", "enum": ["bad_for_his_side", "good_for_critics_targets", "none"]},
+                               "side": {"type": "string"}, "text": {"type": "string"}}}
+OTHER_BLOC = {"us_and_allies": "not_us_allied", "not_us_allied": "us_and_allies"}
+
+
+def track_record(st: dict, sid: str, by_id: dict, details: dict, theme_of: dict) -> list[dict]:
+    """Stories he did cover (3+ minutes) that bear on this one: the same theme or a shared keyword ([related]), and the
+    same kind of event with the other bloc as the actor ([mirror]). Most minutes first; each with up to 2 of his own
+    stated views. Data only: nothing here is written by Claude."""
+    me, kws = by_id[sid], {k.lower() for k in details[sid].get("keywords", []) if len(k) >= 4}
+    tid = theme_of.get(sid)
+    tag = me.get("tags") or {}
+    rel, mir = [], []
+    for oid, o in by_id.items():
+        if oid == sid or o["hasan_minutes"] < 3:
+            continue
+        okw = {k.lower() for k in details.get(oid, {}).get("keywords", [])}
+        if (tid and tid != "none" and theme_of.get(oid) == tid) or kws & okw:
+            rel.append(o)
+            continue
+        ot = o.get("tags") or {}
+        if (tag.get("world_event") and ot.get("world_event") and tag.get("event_type") not in (None, "other")
+                and ot.get("event_type") == tag.get("event_type") and OTHER_BLOC.get(tag.get("actor_bloc")) == ot.get("actor_bloc")):
+            mir.append(o)
+
+    def item(o, kind):
+        pos = (details.get(o["id"], {}).get("all_positions") or [])[-2:]
+        return {"kind": kind, "id": o["id"], "title": o["title"], "minutes": o["hasan_minutes"], "first": o["first"],
+                "last": o["last"], "said": [{k: p.get(k) for k in ("position", "quote", "date", "video_id", "t")} for p in pos]}
+    top = lambda xs, n: sorted(xs, key=lambda o: -o["hasan_minutes"])[:n]
+    return [item(o, "related") for o in top(rel, st["bswhy_related"])] + [item(o, "mirror") for o in top(mir, st["bswhy_mirror"])]
+
+
+def why_requests(st: dict, story: dict, tag: dict | None, record: list[dict], orbit: list[dict]) -> tuple[str, tuple]:
+    ev = "\n".join(f"#{i} [{r['kind']}] {r['title']} | {r['minutes']} min | {r['first']} to {r['last']}" +
+                   "".join(f"\n    {p['date']}: {p['position']} (his words: \"{(p['quote'] or '')[:300]}\")" for p in r["said"])
+                   for i, r in enumerate(record)) or "(no earlier coverage in the archive)"
+    who = "; ".join(f"{o['name']} ({o['group']})" for o in orbit if o["group"] in ("orbit", "proximity")) or "(none listed)"
+    tg = f"\nWho did what: {tag.get('actor') or 'no state actor'} ({tag.get('actor_bloc')}), {tag.get('event_type')}" if tag else ""
+    user = (f"Blindspot story: {story['title']}\nSummary: {story['summary']}{tg}\n\nHis orbit and proximity list: {who}\n\n"
+            f"Evidence (stories he did cover):\n{ev}")
+    return user, (reel.h("bswhy", WHY_VERSION, st["model"], WHY_RUBRIC, user), WHY_RUBRIC, user, WHY_SCHEMA)
+
+
+def blindspot_why(cfg, st: dict, sids: list[str], by_id: dict, details: dict, run_claude: bool = True) -> dict[str, dict]:
+    """For each blindspot or covered-late story: its track record, and the checked note. A note that the check rejects
+    and cannot fix, or that is not checked yet, is left out: the card then shows the track record only."""
+    theme_of = themes_state(cfg)["assigned"]
+    orbit = orbit_list(st)
+    budget = st["bswhy_max_requests"] if run_claude else 0
+    out = {}
+    for sid in sids:
+        record = track_record(st, sid, by_id, details, theme_of)
+        user, req = why_requests(st, details[sid], by_id[sid].get("tags"), record, orbit)
+        res = {"record": record, "stake": None, "side": "", "text": "", "cites": []}
+        out[sid] = res
+        if budget > 0 and not reel.usable(reel.cache_get(cfg, "bswhy", req[0])):
+            n, lim = ask(cfg, st, "bswhy", [req], 1)
+            budget = 0 if lim else budget - max(n, 1)
+        draft = answer(cfg, "bswhy", req[0])
+        if not draft or not str(draft.get("text") or "").strip():
+            continue
+        cites = sorted({c for c in draft.get("cites") or [] if isinstance(c, int) and 0 <= c < len(record)})
+        cu = (f"{user}\n\nNote to check:\nstake: {draft.get('stake')}\nside: {draft.get('side')}\n"
+              f"text: {draft.get('text')}\ncites: {cites}")
+        ck = (reel.h("bswhyck", WHY_VERSION, st["model"], WHYCK_RUBRIC, cu), WHYCK_RUBRIC, cu, WHYCK_SCHEMA)
+        if budget > 0 and not reel.usable(reel.cache_get(cfg, "bswhyck", ck[0])):
+            n, lim = ask(cfg, st, "bswhyck", [ck], 1)
+            budget = 0 if lim else budget - max(n, 1)
+        got = answer(cfg, "bswhyck", ck[0])
+        if not got:
+            continue
+        text = str(got.get("text") or "").strip() if not got.get("ok") else str(draft.get("text") or "").strip()
+        stake = (got.get("stake") if not got.get("ok") else draft.get("stake")) or "none"
+        side = str((got.get("side") if not got.get("ok") else draft.get("side")) or "").strip()
+        if not text:
+            continue
+        res.update({"stake": stake if stake in ("bad_for_his_side", "good_for_critics_targets") else "none",
+                    "side": side[:120] if stake != "none" else "", "text": text[:900], "cites": cites,
+                    "checked": "approved" if got.get("ok") else "corrected"})
+    return out
+
+
 # ---------------------------------------------------------------- publish
 def is_published(r: dict) -> bool:
     """Approved (by the second check, or by the owner), or still 'pending' from before 2026-11-29 / after a reset
@@ -1968,6 +2107,12 @@ def build_stories(cfg, st: dict, con, entries: list[dict], reddit: dict | None,
             by_id[sid]["evidence"] = {k: v for k, v in ev.items() if k not in ("per_day", "comments_per_day")}
             by_id[sid]["evidence"]["top"] = ev["top"][:3]
             details[sid]["evidence"] = ev
+    # why each one stands out, against his own past coverage of the subject (owner, 2026-12-09)
+    shown = [sid for sid, r in checks.items() if r["status"] in ("blindspot", "late")]
+    for sid, w in blindspot_why(cfg, st, shown, by_id, details, run_claude).items():
+        details[sid]["evidence"]["why"] = w
+        by_id[sid]["evidence"]["why"] = {**{k: w[k] for k in ("stake", "side", "text")}, "record": w["record"][:4]}
+        checks[sid]["why"] = {k: w.get(k) for k in ("stake", "side", "text", "cites", "checked")}
     save_json(work_dir(cfg) / "blindspots.json", {"generated": dt.datetime.now().isoformat(timespec="seconds"),
                                                   "candidates": {sid: {"title": state["stories"][sid]["title"], **r}
                                                                  for sid, r in checks.items()}})

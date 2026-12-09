@@ -237,6 +237,23 @@ async function showDetail(sid) {
   box.querySelector('h1').focus();
 }
 
+// Why it stands out (features.py blindspot_why, owner 2026-12-09): a checked note from his own past coverage, and that
+// coverage itself (stories he covered on the same subject, or the same kind of event with the other side acting)
+const STAKE = { bad_for_his_side: 'Bad press for his side', good_for_critics_targets: 'Good press for people he criticises' };
+function whyRows(w) {
+  if (!w) return [];
+  const rows = [el('h3', { text: 'Why it stands out' })];
+  if (w.text) rows.push(el('p', {}, STAKE[w.stake] ? el('b', { text: `${STAKE[w.stake]}${w.side ? ' (' + w.side + ')' : ''}. ` }) : '', w.text));
+  const rec = w.record || [];
+  if (rec.length) rows.push(el('p', { class: 'note small', text: 'What he did cover:' }), el('ul', { class: 'segs' }, ...rec.map(r => el('li', {},
+    el('a', { href: `spotlight.html?story=${r.id}`, text: r.title }),
+    ` · ${mins(r.minutes)} · ${r.first === r.last ? shortDay(r.first) : shortDay(r.first) + ' – ' + shortDay(r.last)}${r.kind === 'mirror' ? ' · same kind of event, other side acting' : ''}`,
+    ...(r.said || []).slice(0, 1).map(q => el('div', { class: 'note small' },
+      el('a', { href: watchAt(q.video_id, q.t), text: `▶ ${shortDay(q.date)}` }), ` “${q.quote}”`))))));
+  else if (!w.text) rows.push(el('p', { class: 'note small', text: 'The archive has no earlier coverage of this subject to compare it with.' }));
+  return rows;
+}
+
 // Why it is (or nearly is) a blindspot: the checked numbers, the mention check, his chat, what he did instead, a timeline
 function blindSection(d, redditDays, live) {
   const e = d.evidence, rows = [];
@@ -244,6 +261,7 @@ function blindSection(d, redditDays, live) {
   const days = daysBetween(pad(e.from, -3), pad(e.to, 3));
   if (d.badge === 'late') rows.push(el('p', {}, el('b', { text: lateLabel(e) + '.' })));
   rows.push(el('p', { text: blindSummary(e) }));
+  rows.push(...whyRows(e.why));
   const cp = e.comments_period || {}, pp = e.posts_period || {};
   const bySub = Object.keys({ ...(cp.distinct_by_sub || {}), ...(pp.distinct_by_sub || {}), ...(cp.comments_by_sub || {}) });
   if (bySub.length) rows.push(el('ul', { class: 'segs' }, ...bySub.map(sb => el('li', {},

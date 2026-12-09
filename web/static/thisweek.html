@@ -654,6 +654,7 @@ function blindCard(s) {
   const what = `Checked ${cnt(L.total, 'transcript line')} that ${L.total === 1 ? 'uses' : 'use'} its keywords`;
   const lines = [!L.total ? 'No transcript line uses its keywords.' : ms.length ? `${what}; ${ms.length === 1 ? 'one discusses' : ms.length + ' discuss'} this story.` : `${what}; none discuss this story.`];
   if (e.chat) lines.push(e.chat.n ? `His chat used its keywords ${cnt(e.chat.n, 'time')} on those days.` : 'His chat did not use its keywords on those days.');
+  if (e.why?.text) lines.push(`Why it stands out: ${e.why.text}`);
   const t = (e.instead || {}).topics || [];
   if (t.length) lines.push(`On its biggest days he spent ${t.map(x => `${hm(x.minutes)} on ${x.title}`).join(', ').replace(/, ([^,]*)$/, ' and $1')}.`);
   return { id: 'blindspot-' + s.id, kind: 'blind', date: e.peak ? `Peaked on Reddit ${dayLabel(e.peak.replace(/-/g, ''))}` : '', h: s.title,
