@@ -1697,7 +1697,7 @@ def check_blindspots(cfg, st: dict, con, stories: dict, cands: dict[str, dict], 
 # subject, and whether the story was bad press for his side or good press for people he criticises. The track record
 # (related stories he covered, with minutes and his own quotes) is taken from the archive's data; Claude only writes
 # the explanation from it, and a second Claude check confirms every claim against that evidence before it is shown.
-WHY_VERSION = 1
+WHY_VERSION = 2
 WHY_SIDE = """His side, as the archive's owner defines it:
 - his orbit and the politicians and groups he is close to (listed below when there are any);
 - the left broadly: progressives, socialists, DSA and similar groups and politicians;
@@ -1751,36 +1751,58 @@ WHYCK_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["o
 OTHER_BLOC = {"us_and_allies": "not_us_allied", "not_us_allied": "us_and_allies"}
 
 
+# names too common to tie two stories together (nearly every political story mentions them)
+WHY_STOP = {"trump", "donald", "president", "biden", "house", "senate", "congress", "democrats", "democratic",
+            "republican", "republicans", "gop", "state", "states", "united", "american", "america", "white", "supreme",
+            "court", "election", "news", "the"}
+# "the same kind of event with the other side acting" only means something where someone acts on someone else
+WHY_MIRROR_TYPES = {"attacks_on_civilians", "war_or_invasion", "crackdown_on_protest_or_dissent",
+                    "censorship_or_press_freedom", "human_rights_abuses", "terrorism"}
+
+
+def why_names(keywords: list[str]) -> set[str]:
+    """The names in a story's keywords (capitalised words of 4+ letters, e.g. Newsom, Paraguay, Peña), lower-cased."""
+    return {w.lower() for k in keywords for w in re.findall(r"\b[A-Z][\w'-]{3,}", k) if w.lower() not in WHY_STOP}
+
+
 def track_record(st: dict, sid: str, by_id: dict, details: dict, theme_of: dict) -> list[dict]:
-    """Stories he did cover (3+ minutes) that bear on this one: the same theme or a shared keyword ([related]), and the
-    same kind of event with the other bloc as the actor ([mirror]). Most minutes first; each with up to 2 of his own
-    stated views. Data only: nothing here is written by Claude."""
-    me, kws = by_id[sid], {k.lower() for k in details[sid].get("keywords", []) if len(k) >= 4}
+    """Stories he did cover (3+ minutes) that bear on this one: the same theme, or a name from its keywords in the
+    other story's title or keywords ([related]); and the same kind of event with the other bloc as the actor
+    ([mirror]). Most minutes first; each with up to 2 of his own stated views, those naming the shared name first.
+    Data only: nothing here is written by Claude."""
+    me = by_id[sid]
+    names = why_names(details[sid].get("keywords", []))
     tid = theme_of.get(sid)
     tag = me.get("tags") or {}
     rel, mir = [], []
     for oid, o in by_id.items():
         if oid == sid or o["hasan_minutes"] < 3:
             continue
-        okw = {k.lower() for k in details.get(oid, {}).get("keywords", [])}
-        if (tid and tid != "none" and theme_of.get(oid) == tid) or kws & okw:
-            rel.append(o)
+        words = set(re.findall(r"[\w'-]+", " ".join([o["title"], *details.get(oid, {}).get("keywords", [])]).lower()))
+        shared = names & words
+        if (tid and tid != "none" and theme_of.get(oid) == tid) or shared:
+            rel.append((o, shared))
             continue
         ot = o.get("tags") or {}
-        if (tag.get("world_event") and ot.get("world_event") and tag.get("event_type") not in (None, "other")
+        if (tag.get("world_event") and ot.get("world_event") and tag.get("event_type") in WHY_MIRROR_TYPES
                 and ot.get("event_type") == tag.get("event_type") and OTHER_BLOC.get(tag.get("actor_bloc")) == ot.get("actor_bloc")):
-            mir.append(o)
+            mir.append((o, set()))
 
-    def item(o, kind):
-        pos = (details.get(o["id"], {}).get("all_positions") or [])[-2:]
+    def item(o, shared, kind):
+        ps = details.get(o["id"], {}).get("all_positions") or []
+        named = lambda p: any(n in f"{p.get('position', '')} {p.get('quote', '')}".lower() for n in shared)
+        pos = sorted(ps, key=lambda p: (named(p), p.get("date") or "", p.get("t") or 0))[-2:]
         return {"kind": kind, "id": o["id"], "title": o["title"], "minutes": o["hasan_minutes"], "first": o["first"],
-                "last": o["last"], "said": [{k: p.get(k) for k in ("position", "quote", "date", "video_id", "t")} for p in pos]}
-    top = lambda xs, n: sorted(xs, key=lambda o: -o["hasan_minutes"])[:n]
-    return [item(o, "related") for o in top(rel, st["bswhy_related"])] + [item(o, "mirror") for o in top(mir, st["bswhy_mirror"])]
+                "last": o["last"], "shared": sorted(shared),
+                "said": [{k: p.get(k) for k in ("position", "quote", "date", "video_id", "t")} for p in pos]}
+    top = lambda xs, n: sorted(xs, key=lambda x: (-len(x[1]), -x[0]["hasan_minutes"]))[:n]
+    return ([item(o, sh, "related") for o, sh in top(rel, st["bswhy_related"])] +
+            [item(o, sh, "mirror") for o, sh in top(mir, st["bswhy_mirror"])])
 
 
 def why_requests(st: dict, story: dict, tag: dict | None, record: list[dict], orbit: list[dict]) -> tuple[str, tuple]:
     ev = "\n".join(f"#{i} [{r['kind']}] {r['title']} | {r['minutes']} min | {r['first']} to {r['last']}" +
+                   (f" | shares the name: {', '.join(r['shared'])}" if r.get("shared") else "") +
                    "".join(f"\n    {p['date']}: {p['position']} (his words: \"{(p['quote'] or '')[:300]}\")" for p in r["said"])
                    for i, r in enumerate(record)) or "(no earlier coverage in the archive)"
     who = "; ".join(f"{o['name']} ({o['group']})" for o in orbit if o["group"] in ("orbit", "proximity")) or "(none listed)"

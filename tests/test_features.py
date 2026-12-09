@@ -611,11 +611,20 @@ def test_blindspot_why_track_record_and_checked_note(feat, monkeypatch):
              "r1": S("r1", "Prop 50 campaign", 40), "r2": S("r2", "Newsom podcast", 12), "r3": S("r3", "Newsom tweet", 2),
              "m1": S("m1", "Russia strikes Kyiv", 25, war("not_us_allied")), "m2": S("m2", "Israel strikes", 30, war("us_and_allies")),
              "x": S("x", "GTA VI trailer", 90)}
-    details = {k: {"title": v["title"], "summary": "s", "keywords": ["Newsom"] if k in ("b", "r2", "r3") else ["other"],
+    kw = {"b": ["Newsom commutes", "death row", "President Trump"], "r2": ["Newsom v. Trump"], "r3": ["Newsom tweet"],
+          "x": ["Trump GTA"]}                    # Trump and President are too common to link stories
+    details = {k: {"title": v["title"], "summary": "s", "keywords": kw.get(k, ["other"]),
                    "all_positions": pos("Newsom is a ghoul") if k == "r1" else []} for k, v in by_id.items()}
+    assert features.why_names(kw["b"]) == {"newsom"}
     rec = features.track_record(st, "b", by_id, details, features.themes_state(cfg)["assigned"])
-    assert [(r["id"], r["kind"]) for r in rec] == [("r1", "related"), ("r2", "related"), ("m1", "mirror")]
-    assert rec[0]["said"][0]["quote"] == "Newsom is a ghoul"
+    # a shared name first, then the same theme; the 2-minute story and the game are left out
+    assert [(r["id"], r["kind"]) for r in rec] == [("r2", "related"), ("r1", "related"), ("m1", "mirror")]
+    assert rec[0]["shared"] == ["newsom"] and rec[1]["said"][0]["quote"] == "Newsom is a ghoul"
+    # elections are not mirrored: the same kind of event only counts where someone acts on someone else
+    by_id["b"]["tags"] = dict(war("us_and_allies"), event_type="elections_and_democracy")
+    by_id["m1"]["tags"] = dict(war("not_us_allied"), event_type="elections_and_democracy")
+    assert [r["id"] for r in features.track_record(st, "b", by_id, details, {})] == ["r2"]
+    by_id["b"]["tags"], by_id["m1"]["tags"] = war("us_and_allies"), war("not_us_allied")
 
     verdict = {"ok": False, "problems": "minutes wrong", "stake": "good_for_critics_targets",
                "side": "establishment Democrats such as Gavin Newsom", "text": "He spent 40 min on Prop 50 (Oct 1-3)."}
@@ -625,8 +634,9 @@ def test_blindspot_why_track_record_and_checked_note(feat, monkeypatch):
         system = args[args.index("--system-prompt") + 1]
         calls.append(system[:20])
         if system == features.WHY_RUBRIC:
-            assert "#0 [related] Prop 50 campaign | 40 min" in input and "Newsom is a ghoul" in input
-            body = {"stake": "good_for_critics_targets", "side": "Newsom", "text": "He spent 400 min on Prop 50.", "cites": [0, 7, "x"]}
+            assert "#1 [related] Prop 50 campaign | 40 min" in input and "Newsom is a ghoul" in input
+            assert "#0 [related] Newsom podcast | 12 min | 2026-10-01 to 2026-10-03 | shares the name: newsom" in input
+            body = {"stake": "good_for_critics_targets", "side": "Newsom", "text": "He spent 400 min on Prop 50.", "cites": [1, 7, "x"]}
         elif system == features.WHYCK_RUBRIC:
             body = verdict
         else:
@@ -637,7 +647,7 @@ def test_blindspot_why_track_record_and_checked_note(feat, monkeypatch):
     monkeypatch.setattr("subprocess.run", run)
     w = features.blindspot_why(cfg, st, ["b"], by_id, details)["b"]
     assert w["text"] == "He spent 40 min on Prop 50 (Oct 1-3)." and w["checked"] == "corrected"
-    assert w["stake"] == "good_for_critics_targets" and w["cites"] == [0] and len(calls) == 2
+    assert w["stake"] == "good_for_critics_targets" and w["cites"] == [1] and len(calls) == 2
     features.blindspot_why(cfg, st, ["b"], by_id, details)       # cached: asks nothing
     assert len(calls) == 2
     # the check rejects it and gives no fixed text: the card shows the track record only
