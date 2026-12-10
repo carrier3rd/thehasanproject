@@ -21,6 +21,7 @@ from search import Index, fts_execute, fts_match, hybrid, window_results
 import chatflags
 import features
 import feedback
+import voicetest
 
 # /api/status sections that Claude writes (claude -p): shown as "pending" while Claude is unavailable
 CLAUDE_SECTIONS = {"latest", "weekly", "factchecks", "lowfill", "chat", "spotlight", "chatvs", "receipts", "quiz"}
@@ -1099,6 +1100,8 @@ def create_app(cfg: dict, mode: str = "public") -> FastAPI:
 </head><body><p><a href="{e(target)}">{e(title)}</a></p>
 <p>Picked and described by Claude (AI) from machine-made transcripts.</p></body></html>"""
         return HTMLResponse(page)
+
+    voicetest.add_routes(app, cfg)   # the owner's private voice test (/voice-test/<token>/); 404 without its token
 
     @app.get("/{path:path}")
     def static(path: str):
