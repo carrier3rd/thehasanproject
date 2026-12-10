@@ -18,10 +18,11 @@ over all pieces each time, so an unknown voice keeps the same label across the s
 State (resumable, survives a restart): data/live/<vod id>/state.json, piece_NNN.json (chunk-local segments),
 piece_NNN.npz (speaker embeddings). Logs: logs/live-draft.log, logs/live-draft-status.txt.
 
-GPU: the models are loaded for each piece (~1-2 min of GPU, ~3 GB) and freed after, so the GPU is free in between.
-Each piece runs in its own child process (`live_pc.py piece ...`, 2026-12-07): loading the models in the long-lived
-process leaked ~0.8 GB of CPU memory per piece. live-draft.log gets a memory line per piece (this process before and
-after, and the child's peak).
+GPU: the models are loaded for each child (~1-2 min of GPU per piece, ~3 GB) and freed after, so the GPU is free in
+between. Transcription runs in a child process (`live_pc.py piece DIR I AUDIO [I AUDIO ...]`, 2026-12-07): loading the
+models in the long-lived process leaked ~0.8 GB of CPU memory per piece. While catching up, one child does up to
+BATCH_MAX (4) pieces with the models loaded once (2026-12-09: loading took about half of each piece's ~2 min).
+live-draft.log gets a memory line per child (this process before and after, and the child's peak).
 Priority 4 (owner, 2026-12-07): while a heavy job's marker in the heavy_jobs folder in the user's home has a live pid, a cycle
 logs "yielding to <job>" and exits without doing anything; the next cycle after the job ends catches up.
 If the night/after-stream runner holds the runner lock, the piece waits for the next cycle (they would not both fit
@@ -134,11 +135,19 @@ def vod_duration(vid: str) -> float | None:
         return None
 
 
+def section(start: float, end: float) -> str:
+    """yt-dlp's --download-sections value. Never a start of exactly 0 (bug found 2026-12-09): yt-dlp passes ffmpeg
+    `-ss` only for a non-zero start, and without it ffmpeg reads a still-live VOD's playlist from the live edge, in
+    real time. So the first piece took ~15 min AND held the 15 min after the follower started, not the stream's first
+    15 min (Dec 7 and 8 drafts). With any `-ss` ffmpeg seeks from the start of the VOD and downloads in seconds."""
+    return f"*{start:.0f}-{end:.0f}" if start >= 1 else f"*0.001-{end:.0f}"
+
+
 def fetch_piece(vid: str, start: float, end: float, out: Path) -> float:
     """Download [start, end) of the VOD's audio to `out`; returns its real length in seconds (0 on failure)."""
     for old in out.parent.glob(out.stem + ".*"):
         old.unlink(missing_ok=True)
-    r = R.run([YTDLP, "--no-warnings", "-q", "-f", FORMAT, "--download-sections", f"*{start:.0f}-{end:.0f}",
+    r = R.run([YTDLP, "--no-warnings", "-q", "-f", FORMAT, "--download-sections", section(start, end),
                "-o", str(out.with_suffix(".%(ext)s")), f"https://www.twitch.tv/videos/{vid[1:]}"], timeout=1800)
     got = next(iter(out.parent.glob(out.stem + ".*")), None)
     if r.returncode != 0 or got is None:
@@ -181,14 +190,24 @@ def runner_lock():
         return None
 
 
-def transcribe_piece(d: Path, i: int, audio: Path, cfg: dict, PR) -> bool:
+def transcribe_pieces(d: Path, jobs: list[tuple[int, Path]], cfg: dict, PR) -> int:
+    """Transcribe the pieces in order with the models loaded once (2026-12-09 batching: loading them took about half of
+    each ~2 min piece, with the GPU idle). Stops early if a heavy job starts. Returns how many pieces were done."""
     import numpy as np
     models = PR.Models(cfg, cfg["whisper_model"])
+    done = 0
     try:
         prints = PR.load_voiceprints(cfg)
         want_dim = next(iter(prints.values())).shape[0] if prints else None
-        samples = PR.load_span(audio, 0, probe(audio))
-        segs, embs = models.run_chunk(samples, want_dim)
+        for n, (i, audio) in enumerate(jobs):
+            if n and yielding():
+                break
+            samples = PR.load_span(audio, 0, probe(audio))
+            segs, embs = models.run_chunk(samples, want_dim)
+            clean = json.loads(json.dumps(segs, default=float))
+            np.savez(d / f"piece_{i:03d}.npz", **{k: np.asarray(v) for k, v in embs.items()})
+            (d / f"piece_{i:03d}.json").write_text(json.dumps(clean, ensure_ascii=False), encoding="utf-8")
+            done += 1
     finally:
         del models
         import gc
@@ -198,10 +217,7 @@ def transcribe_piece(d: Path, i: int, audio: Path, cfg: dict, PR) -> bool:
             torch.cuda.empty_cache()
         except Exception:   # noqa: BLE001
             pass
-    clean = json.loads(json.dumps(segs, default=float))
-    (d / f"piece_{i:03d}.json").write_text(json.dumps(clean, ensure_ascii=False), encoding="utf-8")
-    np.savez(d / f"piece_{i:03d}.npz", **{k: np.asarray(v) for k, v in embs.items()})
-    return True
+    return done
 
 
 def private_gb() -> float:
@@ -214,32 +230,46 @@ def private_gb() -> float:
         return -1.0
 
 
-def transcribe_in_child(d: Path, i: int, audio: Path) -> bool:
-    """transcribe_piece in a separate Python process that exits afterwards (2026-12-07 leak fix).
+def transcribe_in_child(d: Path, jobs: list[tuple[int, Path]]) -> int:
+    """transcribe_pieces in a separate Python process that exits afterwards (2026-12-07 leak fix). Returns how many of
+    `jobs`, from the first, have their piece file (a child that fails part way keeps the pieces it finished).
 
     Loading the models anew for every piece inside the long-lived `run` process leaked about 0.8 GB of CPU memory per
     piece (9.6 GB private after 11 pieces of a stream; freeing the models returned the GPU memory but not all CPU
-    memory). A child process gives everything back to Windows when it exits, so `run` stays small all stream."""
-    p = subprocess.run([sys.executable, str(Path(__file__).resolve()), "piece", str(d), str(i), str(audio)],
-                       timeout=3600)
-    return p.returncode == 0 and (d / f"piece_{i:03d}.json").exists()
+    memory). A child process gives everything back to Windows when it exits, so `run` stays small all stream. One child
+    does up to BATCH_MAX pieces (2026-12-09), loading the models once for all of them."""
+    for i, _ in jobs:   # a piece file left by an earlier failed try must not count as done
+        (d / f"piece_{i:03d}.json").unlink(missing_ok=True)
+    cmd = [sys.executable, str(Path(__file__).resolve()), "piece", str(d)]
+    for i, audio in jobs:
+        cmd += [str(i), str(audio)]
+    subprocess.run(cmd, timeout=3600 * len(jobs))
+    done = 0
+    for i, _ in jobs:
+        if not (d / f"piece_{i:03d}.json").exists():
+            break
+        done += 1
+    return done
 
 
-def piece_main(d: Path, i: int, audio: Path) -> int:
-    """`live_pc.py piece DIR I AUDIO`: the child side of transcribe_in_child."""
+def piece_main(d: Path, args: list[str]) -> int:
+    """`live_pc.py piece DIR I AUDIO [I AUDIO ...]`: the child side of transcribe_in_child."""
+    jobs = [(int(args[k]), Path(args[k + 1])) for k in range(0, len(args) - 1, 2)]
     R.os.environ.update(R.env())
     sys.path.insert(0, str(R.ROOT / "pipeline"))
     import process as PR
     from common import load_config
-    transcribe_piece(d, i, audio, load_config(), PR)
+    done = transcribe_pieces(d, jobs, load_config(), PR)
     try:
         import psutil
         mi = psutil.Process().memory_info()
-        say(f"{d.name}: piece {i + 1} child: peak working set {mi.peak_wset / 1e9:.2f} GB, "
+        first, last = jobs[0][0] + 1, jobs[-1][0] + 1
+        name = f"piece {first}" if len(jobs) == 1 else f"pieces {first}-{last}"
+        say(f"{d.name}: {name} child: {done}/{len(jobs)} done, peak working set {mi.peak_wset / 1e9:.2f} GB, "
             f"private at exit {mi.private / 1e9:.2f} GB")
     except Exception:   # noqa: BLE001
         pass
-    return 0
+    return 0 if done == len(jobs) else 1
 
 
 def build_draft(d: Path, st: dict, cfg: dict, PR) -> dict:
@@ -276,44 +306,74 @@ def push(doc: dict) -> bool:
     return R.hub_cmd(f'move /Y "{R._win(tmp)}" "{R._win(HUB_FILE)}" >nul').returncode == 0
 
 
-def step(d: Path, st: dict, cfg: dict, PR, final_len: float | None) -> bool:
-    """Do the next piece if enough new audio is there (or, at the end, whatever is left). True if a piece was done."""
-    done_to = st["bounds"][-1][1] if st["bounds"] else 0.0
+BATCH_MAX = 4   # pieces one child does in a row while catching up (2026-12-09; owner: "do the batching")
+
+
+def next_range(done_to: float, first: bool, avail: float, final: bool) -> tuple[float, float] | None:
+    """The next piece's [start, end) in VOD seconds, or None if not enough new audio is there yet."""
+    if not final and avail < done_to + PIECE_S:
+        return None
+    if avail <= done_to + 5:
+        return None
+    start = 0.0 if first else max(0.0, done_to - OVERLAP_S)
+    return start, min(avail, start + PIECE_S + (0 if first else OVERLAP_S))
+
+
+def step(d: Path, st: dict, cfg: dict, PR, final_len: float | None, batch: int = BATCH_MAX) -> bool:
+    """Do the next piece(s) if enough new audio is there (or, at the end, whatever is left): up to `batch` pieces are
+    downloaded, then one child transcribes them all. True if at least one piece was done."""
     if final_len is not None:
         avail = final_len
     else:   # Twitch's length of the in-progress VOD; if it gives none, the time since the stream started
         avail = (vod_duration(st["vid"]) or (time.time() - st["started"])) - LAG_S
-    if final_len is None and avail < done_to + PIECE_S:
+    done_to = st["bounds"][-1][1] if st["bounds"] else 0.0
+    rng = next_range(done_to, not st["bounds"], avail, final_len is not None)
+    if rng is None:
         return False
-    if avail <= done_to + 5:
-        return False
-    start = max(0.0, done_to - OVERLAP_S) if st["bounds"] else 0.0
-    end = min(avail, start + PIECE_S + (OVERLAP_S if st["bounds"] else 0))
     lock = runner_lock()
     if lock is None:
-        say(f"{st['vid']}: the transcription runner is busy; piece {start:.0f}-{end:.0f} s waits", "waiting for the runner")
+        say(f"{st['vid']}: the transcription runner is busy; piece {rng[0]:.0f}-{rng[1]:.0f} s waits",
+            "waiting for the runner")
         return False
+    jobs, ranges = [], []
     try:
-        i = len(st["bounds"])
-        audio = d / f"piece_{i:03d}.mp4"
-        say(f"{st['vid']}: piece {i + 1} ({start / 60:.0f}-{end / 60:.0f} min): downloading",
-            f"live {st['vid']}: piece {i + 1} downloading")
-        got = fetch_piece(st["vid"], start, end, audio)
-        if got < 5:
+        while rng is not None and len(jobs) < batch:
+            i = len(st["bounds"]) + len(jobs)
+            start, end = rng
+            audio = d / f"piece_{i:03d}.mp4"
+            say(f"{st['vid']}: piece {i + 1} ({start / 60:.0f}-{end / 60:.0f} min): downloading",
+                f"live {st['vid']}: piece {i + 1} downloading")
+            t_dl = time.time()
+            got = fetch_piece(st["vid"], start, end, audio)
+            if got < 5:
+                break
+            say(f"{st['vid']}: piece {i + 1}: {got / 60:.1f} min downloaded in {time.time() - t_dl:.0f} s")
+            jobs.append((i, audio))
+            ranges.append([start, start + got])
+            rng = next_range(start + got, False, avail, final_len is not None)
+        if not jobs:
             return False
-        say(f"{st['vid']}: piece {i + 1}: transcribing {got / 60:.1f} min", f"live {st['vid']}: piece {i + 1} transcribing")
+        first, last = jobs[0][0] + 1, jobs[-1][0] + 1
+        name = f"piece {first}" if len(jobs) == 1 else f"pieces {first}-{last}"
+        say(f"{st['vid']}: {name}: transcribing {sum(e - s for s, e in ranges) / 60:.1f} min",
+            f"live {st['vid']}: {name} transcribing")
         t0 = time.time()
         before = private_gb()
-        if not transcribe_in_child(d, i, audio):
-            say(f"{st['vid']}: piece {i + 1}: transcription failed; retried next cycle")
-            return False
-        audio.unlink(missing_ok=True)
-        say(f"{st['vid']}: piece {i + 1} memory: this process {before:.2f} -> {private_gb():.2f} GB private")
-        st["bounds"].append([start, start + got])
-        save_state(d, st)
-        say(f"{st['vid']}: piece {i + 1} done in {time.time() - t0:.0f} s")
-        return True
+        done = transcribe_in_child(d, jobs)
+        say(f"{st['vid']}: {name} memory: this process {before:.2f} -> {private_gb():.2f} GB private")
+        for (i, _), r in zip(jobs[:done], ranges):
+            st["bounds"].append(r)
+        if done:
+            save_state(d, st)
+        each = (time.time() - t0) / max(done, 1)
+        for i, _ in jobs[:done]:
+            say(f"{st['vid']}: piece {i + 1} done in {each:.0f} s" + (" (batch average)" if len(jobs) > 1 else ""))
+        if done < len(jobs):
+            say(f"{st['vid']}: piece {jobs[done][0] + 1}: transcription failed or stopped; retried next cycle")
+        return done > 0
     finally:
+        for _, audio in jobs:
+            audio.unlink(missing_ok=True)
         lock.close()
 
 
@@ -413,7 +473,7 @@ def finish_stream(d: Path, st: dict, cfg: dict, PR) -> None:
     length = vod_duration(st["vid"])
     say(f"{st['vid']}: stream over ({(length or 0) / 3600:.1f} h); last piece(s)")
     if length:
-        for _ in range(8):   # a long tail is done in 15-min pieces; give up after 2 h worth (the full run covers it)
+        for _ in range(8 // BATCH_MAX):   # a long tail: give up after 8 pieces = 2 h worth (the full run covers it)
             if not step(d, st, cfg, PR, length):
                 break
     st["ended"] = True
@@ -483,8 +543,8 @@ def test(vid: str, pieces: int) -> int:
     d.mkdir()
     st = {"vid": vid, "title": "test", "started": time.time(), "bounds": [], "ended": False}
     length = vod_duration(vid)
-    for _ in range(pieces):
-        if not step(d, st, cfg, PR, length):
+    while len(st["bounds"]) < pieces:   # in batches, like a catch-up
+        if not step(d, st, cfg, PR, length, min(BATCH_MAX, pieces - len(st["bounds"]))):
             print("piece not done (see logs/live-draft.log)")
             return 1
     doc = build_draft(d, st, cfg, PR)
@@ -501,7 +561,7 @@ def main() -> int:
     ap.add_argument("--pieces", type=int, default=2)
     a = ap.parse_args()
     if a.cmd == "piece":   # internal: one piece in a child process (see transcribe_in_child)
-        return piece_main(Path(a.vod), int(a.rest[0]), Path(a.rest[1]))
+        return piece_main(Path(a.vod), a.rest)
     if a.cmd == "test":
         return test(a.vod, a.pieces)
     if a.cmd == "status":
