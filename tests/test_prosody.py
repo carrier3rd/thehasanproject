@@ -104,3 +104,12 @@ def test_octave_jump_is_not_an_inflection():
     f0 = np.where(t_ < 1.6, 200.0, 50.0)            # 200 -> 50 Hz = -24 st: a tracker error, not speech
     seg = {"words": words(("a", 0.0, 1.0), ("b", 1.0, 2.0))}
     assert pr.inflections(seg, 0, t_, f0)["ends"] == 0
+
+
+def test_punctuation_ends_a_phrase_without_a_pause():
+    pytest.importorskip("parselmouth")
+    audio = np.concatenate([tone(150, 1.0), glide(150, 200, 0.5), tone(150, 1.5)])   # no silence anywhere
+    seg = {"start": 0.0, "end": 3.0, "words": words(("one", 0.0, 0.7), ("up?", 0.7, 1.5), ("then", 1.5, 2.2),
+                                                     ("flat", 2.2, 3.0))}
+    pr.add_prosody([seg], lambda s, e: audio[int(s * SR):int(e * SR)], 3.0)
+    assert (seg["pros"]["up"], seg["pros"]["ends"]) == (1, 2)

@@ -36,6 +36,7 @@ PAD_S = 30.0             # extra audio past each span so segments that straddle 
 INFL_ST = 2.0            # semitones of pitch movement at a phrase end that count as an up/down inflection
 END_S, END_FRAMES = 0.4, 8   # the phrase end: the last 8 voiced 10 ms frames within its last 0.4 s
 REF_S = 0.6              # compared with the 0.6 s before that
+PUNCT = set(".,?!;:")    # Whisper's punctuation also ends a phrase (fast talkers barely pause)
 MAX_ST = 12.0            # bigger moves are pitch-tracker octave errors and are skipped
 
 
@@ -91,7 +92,8 @@ def measure(seg_start: float, seg_end: float, t0: float, pt, f0, it, db) -> dict
 
 
 def inflections(seg: dict, t0: float, pt, f0) -> dict:
-    """Upward / downward inflections at phrase ends (a phrase ends at a pause >= PAUSE_S or the segment's last word).
+    """Upward / downward inflections at phrase ends (a phrase ends at a pause >= PAUSE_S, a word ending in . , ? ! ; :,
+    or the segment's last word).
     The pitch of the last voiced frames before the end (up to END_FRAMES, within END_S) against the stretch just
     before it (REF_S): a move of >= INFL_ST semitones up is an upward inflection, down a downward one.
     up/dn: counts; ends: phrase ends with enough voiced pitch to judge; endst: the segment's last move in semitones."""
@@ -99,7 +101,9 @@ def inflections(seg: dict, t0: float, pt, f0) -> dict:
     out = {"up": 0, "dn": 0, "ends": 0, "endst": None}
     if not words:
         return out
-    last = [i for i in range(len(words) - 1) if words[i + 1]["start"] - words[i]["end"] >= PAUSE_S] + [len(words) - 1]
+    last = [i for i in range(len(words) - 1)
+            if words[i + 1]["start"] - words[i]["end"] >= PAUSE_S or words[i]["word"].rstrip()[-1:] in PUNCT]
+    last.append(len(words) - 1)
     first = [0] + [i + 1 for i in last[:-1]]
     for a, b in zip(first, last):
         p0, we = words[a]["start"] - t0, words[b]["end"] - t0
