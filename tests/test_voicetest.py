@@ -50,3 +50,27 @@ def test_short_token_refused(client):
     c, d = client
     (d / "token.txt").write_text("short")
     assert c.get("/voice-test/short/").status_code == 404
+
+
+def test_destiny_set_has_its_own_link_answers_and_person(tmp_path):
+    h, d = tmp_path / "h", tmp_path / "d"
+    for f, who in ((h, "stream"), (d, "ep")):
+        (f / "clips").mkdir(parents=True)
+        (f / "clips" / "c01.ogg").write_bytes(b"OggS fake")
+        (f / "clips.json").write_text(json.dumps([{"id": "c01", who: "x", "len": 3.0, "text": "hi"}]))
+        (f / "key.json").write_text("{}")
+    (h / "token.txt").write_text("h" * 24)
+    (d / "token.txt").write_text("d" * 24)
+    app = FastAPI()
+    voicetest.add_routes(app, {"voice_test_dir": str(h), "voice_test_destiny_dir": str(d)})
+    c = TestClient(app)
+    page = c.get(f"/voice-test-destiny/{'d' * 24}/").text
+    assert "Destiny voice test" in page and '["destiny", "Destiny"]' in page and "{{" not in page
+    assert '["hasan", "Hasan"]' in c.get(f"/voice-test/{'h' * 24}/").text
+    assert c.get(f"/voice-test-destiny/{'h' * 24}/").status_code == 404          # each set has its own token
+    assert c.get(f"/voice-test/{'d' * 24}/").status_code == 404
+    assert c.get(f"/voice-test-destiny/{'d' * 24}/key.json").status_code == 404
+    assert c.post(f"/voice-test-destiny/{'d' * 24}/save", content=json.dumps({"c01": {"who": "destiny"}})).status_code == 200
+    assert c.post(f"/voice-test/{'h' * 24}/save", content=json.dumps({"c01": {"who": "destiny"}})).status_code == 400
+    assert json.loads((d / "labels.json").read_text()) == {"c01": {"who": "destiny"}}
+    assert not (h / "labels.json").exists()

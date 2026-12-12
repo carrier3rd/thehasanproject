@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>Voice test</title>
+<title>{{PERSON}} voice test</title>
 <style>
   body { font: 15px/1.45 system-ui, sans-serif; max-width: 860px; margin: 24px auto; padding: 0 16px; color: #222; background: #fafafa; }
   h1 { font-size: 20px; margin: 0 0 4px; }
@@ -29,13 +29,13 @@
 </head>
 <body>
 <h1>Who is talking?</h1>
-<p class="help">60 short clips from two streams, shuffled. Pick who you hear. If it's not Hasan and you know who it is, type the name.
+<p class="help">{{HELP}}
 Keys: <b>Space</b> play again, <b>1–5</b> answer, <b>J/K</b> next / previous. Answers save as you go, so you can stop and come back.</p>
 <div class="bar"><span id="count"></span><span id="saved"></span></div>
 <div id="list"></div>
 <script>
 const OPTS = [
-  ["hasan", "Hasan"],
+  ["{{person}}", "{{PERSON}}"],
   ["other", "Someone else (one voice)"],
   ["several", "Several voices at once"],
   ["none", "No clear speech / music"],
@@ -52,7 +52,7 @@ async function load() {
     el.className = "clip"; el.id = c.id;
     el.innerHTML = `<div class="head"><span class="id">${i + 1}</span>
       <audio controls preload="none" src="clips/${c.id}.ogg"></audio>
-      <span class="meta">stream ${c.stream} · ${c.len}s</span></div>
+      <span class="meta">${c.stream ? "stream " + c.stream : (c.ep || "")} · ${c.len}s</span></div>
       <div class="text"></div>
       <div class="opts">${OPTS.map(([k, t], j) => `<button data-k="${k}"><kbd>${j + 1}</kbd>${t}</button>`).join("")}</div>
       <input class="name" placeholder="Name, if you know who it is (optional)">`;
