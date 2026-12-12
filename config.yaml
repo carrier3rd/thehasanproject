@@ -41,6 +41,8 @@ mute_min_seconds: 20              # digital silence at least this long counts as
 mute_noise_db: -70
 media_segment_min_seconds: 4      # unknown-speaker segment at least this long => is_media
 media_minute_share: 0.6           # minute with >= this share of unknown-voice time => all segments in it is_media
+media_speakers: [Ethan Klein]     # named voices heard only through played media: still is_media (2026-12-11)
+speaker_match_thresholds: {Ethan Klein: 0.70}   # per-voice match threshold (default speaker_match_threshold); 2026-12-11 dry run: 0.56-0.65 matches were other people
 turn_merge_gap_seconds: 2.0
 turn_max_seconds: 30              # stop merging once a turn is this long (keeps timestamps and search windows precise)
 
@@ -62,7 +64,7 @@ embed_window_seconds: 60
 embed_window_overlap_seconds: 15
 llm_model: claude-opus-5-5        # used only by `ask.py --llm`
 
-public_speakers: [Hasan, Auto-captions]   # voiceprint names shown publicly; others -> "Guest". Auto-captions: older
+public_speakers: [Hasan, Auto-captions, Ethan Klein]   # voiceprint names shown publicly; others -> "Guest". Auto-captions: older
                                   # streams' interim transcript from YouTube captions (no speaker labels) until transcribed
 publish_min_distinct_chatters: 5  # a term/emote appears in public aggregates only if >= N distinct chatters used it that minute
 publish_top_terms: 10

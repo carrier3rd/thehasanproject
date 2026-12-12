@@ -718,3 +718,23 @@ def test_offload_keeps_the_local_file_when_drive_copy_differs(tmp_path, monkeypa
     audio = tmp_path / "audio" / "vOLD.opus"
     assert "size on Drive" in oa.move_one(cfg, audio, "fake:audio")
     assert audio.exists() and common.offloaded_audio(cfg) == set() and oa.read_manifest(cfg) == []
+
+
+def test_media_speakers_stay_media():
+    """A named voice heard only through played media (media_speakers) is media like an unknown voice; Hasan is not."""
+    from build_db import media_flags
+    cfg = {"media_segment_min_seconds": 4, "media_minute_share": 0.6, "media_speakers": ["Ethan Klein"]}
+    segs = [{"start": 0, "end": 10, "speaker": "Ethan Klein"}, {"start": 70, "end": 72, "speaker": "Hasan"},
+            {"start": 130, "end": 140, "speaker": "Unknown_3"}]
+    assert media_flags(segs, cfg) == [1, 0, 1]
+    assert media_flags(segs, dict(cfg, media_speakers=[]))[0] == 0   # without the setting he would count as a guest
+
+
+def test_per_voice_match_threshold():
+    import numpy as np
+    from process import name_speakers
+    prints = {"Hasan": np.array([1.0, 0.0, 0.0]), "Ethan Klein": np.array([0.0, 1.0, 0.0])}
+    v = lambda a, b: np.array([a, b, (1 - a * a - b * b) ** 0.5])   # noqa: E731
+    embs = {"x": v(0.0, 0.6), "y": v(0.0, 0.8), "z": v(0.6, 0.0)}
+    m, _, _ = name_speakers(embs, prints, 0.55, 0.6, {"Ethan Klein": 0.7})
+    assert m["x"].startswith("Unknown_") and m["y"] == "Ethan Klein" and m["z"] == "Hasan"

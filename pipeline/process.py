@@ -145,8 +145,10 @@ def cluster_unknowns(vecs: np.ndarray, threshold: float) -> list[int]:
 
 
 def name_speakers(embs: dict[str, np.ndarray], prints: dict[str, np.ndarray],
-                  match_thr: float, unknown_thr: float):
-    """embs: speaker_raw -> unit vector. Returns (speaker_map, speaker_scores, unknown_clusters)."""
+                  match_thr: float, unknown_thr: float, per_name: dict | None = None):
+    """embs: speaker_raw -> unit vector. Returns (speaker_map, speaker_scores, unknown_clusters).
+    per_name: a stricter (or looser) match threshold for some voices, e.g. one built from media clips."""
+    per_name = per_name or {}
     speaker_map, scores, unknown = {}, {}, []
     names = sorted(prints)
     for key in sorted(embs):
@@ -157,7 +159,7 @@ def name_speakers(embs: dict[str, np.ndarray], prints: dict[str, np.ndarray],
                 if s > best:
                     best_name, best = n, s
         scores[key] = round(best, 4) if best_name else None
-        if best_name and best >= match_thr:
+        if best_name and best >= per_name.get(best_name, match_thr):
             speaker_map[key] = best_name
         else:
             unknown.append(key)
@@ -242,7 +244,8 @@ def load_embs(path: Path) -> dict[str, np.ndarray]:
 def finish(video_id: str, model: str, bounds, segments: list[dict], embs: dict, cfg: dict) -> dict:
     """Steps 5-8 from stitched segments + chunk-speaker embeddings."""
     speaker_map, scores, clusters = name_speakers(
-        embs, load_voiceprints(cfg), cfg["speaker_match_threshold"], cfg["unknown_cluster_threshold"])
+        embs, load_voiceprints(cfg), cfg["speaker_match_threshold"], cfg["unknown_cluster_threshold"],
+        cfg.get("speaker_match_thresholds") or {})
     apply_names(segments, speaker_map, scores)
     return {"video_id": video_id, "model": model, "chunks": [list(b) for b in bounds],
             "speaker_map": speaker_map, "speaker_scores": scores, "unknown_clusters": clusters,

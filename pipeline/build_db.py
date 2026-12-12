@@ -14,6 +14,12 @@ log = get_logger("build_db")
 
 
 def media_flags(segments: list[dict], cfg: dict) -> list[int]:
+    """is_media per segment: an unknown voice, or a named voice that only reaches the stream through played media
+    (media_speakers, e.g. a YouTuber whose videos he watches), counts as media."""
+    media_names = set(cfg.get("media_speakers") or [])
+
+    def mediaish(name: str) -> bool:
+        return name.startswith("Unknown_") or name in media_names
     unknown, total = defaultdict(float), defaultdict(float)
     for s in segments:
         t = s["start"]
@@ -21,13 +27,13 @@ def media_flags(segments: list[dict], cfg: dict) -> list[int]:
             m = int(t // 60)
             nxt = min(s["end"], (m + 1) * 60.0)
             total[m] += nxt - t
-            if s["speaker"].startswith("Unknown_"):
+            if mediaish(s["speaker"]):
                 unknown[m] += nxt - t
             t = nxt
     hot = {m for m in total if total[m] > 0 and unknown[m] / total[m] >= cfg["media_minute_share"]}
     flags = []
     for s in segments:
-        long_unknown = s["speaker"].startswith("Unknown_") and s["end"] - s["start"] >= cfg["media_segment_min_seconds"]
+        long_unknown = mediaish(s["speaker"]) and s["end"] - s["start"] >= cfg["media_segment_min_seconds"]
         flags.append(int(long_unknown or int((s["start"] + s["end"]) / 2 // 60) in hot))
     return flags
 
