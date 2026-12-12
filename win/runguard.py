@@ -1020,9 +1020,19 @@ def cmd_watch(a) -> int:
     g = Guard()
     since = min(g.st.get("last_pass") or time.time() - 86400, g.st.get("boot") or time.time()) - 600
     tasks, events = query_windows(all_task_names(), since)
+    before = {e.get("id") for e in g.entries}
     res = g.watch(tasks, events, boot_time())
     if a.mirror:
         mirror(d, a.mirror, a.mirror_name)
+    # Dec 11 2026: phone push for new half runs, and a Healthchecks ping so a dead watchdog is noticed (win/alerts.py;
+    # off unless <status folder>/alerts.json exists). Never allowed to break the pass.
+    try:
+        import alerts
+        cfg = alerts.load(str(d))
+        alerts.notify_new(cfg, before, g.entries)
+        alerts.ping(cfg)
+    except Exception as ex:
+        print(f"alerts skipped: {ex}")
     print(f"pass done: {len(g.running)} running, {len(res['open'])} open half run(s)" +
           (f"; boot found: {g.st['last_boot_reason']['why']}" if res["booted"] else ""))
     return 0
