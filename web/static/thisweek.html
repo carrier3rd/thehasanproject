@@ -31,20 +31,23 @@
   --display: "Bricolage Grotesque", "Arial Narrow", system-ui, sans-serif;
   --body: "Public Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --bg-veil: rgba(243,244,247,.88);
 }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
   --bg: #0f1115; --surface: #181b21; --ink: #eceef3; --ink-2: #b4b9c6; --ink-3: #8c93a3; --line: #2a2f39;
   --accent: #ff7a45; --false: #ff6b6b; --misleading: #f0a43a; --blind: #9d9bff; --chat: #3cc7bd; --record: #eceef3; --receipt: #6cc070;
-  --bar: #343a46; --bar-hi: #ff7a45; --quote-bg: #1f232b; --note-bg: #2d2610; --note-ink: #f3d98a; color-scheme: dark } }
+  --bar: #343a46; --bar-hi: #ff7a45; --quote-bg: #1f232b; --note-bg: #2d2610; --note-ink: #f3d98a; color-scheme: dark; --bg-veil: rgba(15,17,21,.42) } }
 :root[data-theme="dark"] {
   --bg: #0f1115; --surface: #181b21; --ink: #eceef3; --ink-2: #b4b9c6; --ink-3: #8c93a3; --line: #2a2f39;
   --accent: #ff7a45; --false: #ff6b6b; --misleading: #f0a43a; --blind: #9d9bff; --chat: #3cc7bd; --record: #eceef3; --receipt: #6cc070;
-  --bar: #343a46; --bar-hi: #ff7a45; --quote-bg: #1f232b; --note-bg: #2d2610; --note-ink: #f3d98a; color-scheme: dark }
+  --bar: #343a46; --bar-hi: #ff7a45; --quote-bg: #1f232b; --note-bg: #2d2610; --note-ink: #f3d98a; color-scheme: dark; --bg-veil: rgba(15,17,21,.42) }
 
 * { box-sizing: border-box }
 [hidden] { display: none !important }
 img { max-width: 100% }
-:root { padding: 0 } body { margin: 0; background: var(--bg); color: var(--ink); font: 400 16px/1.55 var(--body); }
+:root { padding: 0 }
+/* Page background: dark wood under a veil, as in style.css (photo: Paulina Milde-Jachowska, Unsplash License). */
+body { margin: 0; background: linear-gradient(var(--bg-veil), var(--bg-veil)), url("bg-wood.webp") center / cover fixed, var(--bg); color: var(--ink); font: 400 16px/1.55 var(--body); }
 a { color: inherit }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px }
 

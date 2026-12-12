@@ -1,13 +1,16 @@
 :root { --bg:#fbfaf7; --panel:#fff; --ink:#1d1c1a; --muted:#63605a; --line:#e2dfd8; --accent:#8a3ffc; --mark:#ffe58a;
-        --media:#6c6963; --band:#e9e7e1; --warn:#b3261e; color-scheme: light dark; }
+        --media:#6c6963; --band:#e9e7e1; --warn:#b3261e; color-scheme: light dark;
+        --bg-veil:rgba(251,250,247,.88); }
 @media (prefers-color-scheme: dark) {
   :root { --bg:#151517; --panel:#1e1e21; --ink:#ecebe7; --muted:#9a978f; --line:#313136; --accent:#b58cff; --mark:#6b5a12;
-          --media:#a3a098; --band:#2a2a2e; --warn:#ff8a80; } }
+          --media:#a3a098; --band:#2a2a2e; --warn:#ff8a80; --bg-veil:rgba(21,21,23,.55); } }
 * { box-sizing: border-box; }
 [hidden] { display:none !important; }
 html, body { margin:0; } html { height:100%; } body { min-height:100%; }
 body:has(main.watch) { height:100%; }   /* only the watch page is a fixed-height app; other pages scroll, footer at the end */
-body { background:var(--bg); color:var(--ink); font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; display:flex; flex-direction:column; }
+/* Page background: dark wood under a veil (light mode: faint grain; dark mode: the wood itself). Photo by Paulina
+   Milde-Jachowska on Unsplash (Unsplash License), cropped and compressed to bg-wood.webp (2026-12-11). */
+body { background:linear-gradient(var(--bg-veil), var(--bg-veil)), url("bg-wood.webp") center / cover fixed, var(--bg); color:var(--ink); font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; display:flex; flex-direction:column; }
 a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:underline; }
 header { display:flex; gap:20px; align-items:baseline; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--panel); flex-wrap:wrap; }
 header .brand { font-weight:700; color:var(--ink); }
