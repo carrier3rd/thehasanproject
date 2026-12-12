@@ -14,7 +14,17 @@ Settings: <status folder>/alerts.json (runlog.status_dir(), outside git), e.g.
   {"machine": "pc", "ntfy_url": "https://ntfy.sh/<long random topic>", "hc_ping_url": "https://hc-ping.com/<uuid>"}
 Either URL may be missing. The file is private: the topic and the ping URL are the only "keys" these services have.
 
+Progress and completion (added Dec 11 2026, owner: "notifications of incremental progress and job completion"):
+  - Long ledger runs: every run in runs.jsonl that ends after running LONG_S or more gets a push (done / stopped
+    early / failed). Short runs (site builds every 15 min) stay quiet; their failures are the watchdog's business.
+  - Followed jobs (one-offs not under run_job.py): <status folder>/follow/<name>.json, made with `follow`. Each pass:
+    a done or fail pattern in the status file, or the job's pid gone, pushes the end once and retires the file;
+    otherwise a quiet progress push (last line of the status file) every `every` minutes, and one "stalled?" push
+    when the file has not changed for `stall` minutes.
+
 Commands:
+  python win/alerts.py follow NAME STATUS_FILE [--done REGEX] [--fail REGEX] [--pid N] [--every MIN] [--stall MIN]
+  python win/alerts.py follows                  list followed jobs
   python win/alerts.py init --machine pc        make the file with a new random ntfy topic (prints the topic: the
                                                 owner subscribes to it in the app)
   python win/alerts.py set-hc                   read a Healthchecks ping URL from the clipboard into the file, without
@@ -109,6 +119,147 @@ def notify_new(cfg: dict, before_ids: set, entries: list, opener=None) -> int:
     return sent
 
 
+LONG_S = 30 * 60
+STATE = "alerts_state.json"
+
+
+def _state(d: Path) -> dict:
+    try:
+        return json.loads((d / STATE).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _save_json(p: Path, data) -> None:
+    tmp = p.with_suffix(p.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def ledger_completions(cfg: dict, d: str, opener=None) -> int:
+    """Push the ends of long runs written to runs.jsonl since the last pass. The first call only marks the place."""
+    d = Path(d)
+    led = d / "runs.jsonl"
+    st = _state(d)
+    try:
+        size = led.stat().st_size
+    except OSError:
+        return 0
+    off = st.get("ledger_offset")
+    if off is None or off > size:                  # first pass, or the ledger was rotated: start from here
+        st["ledger_offset"] = size
+        _save_json(d / STATE, st)
+        return 0
+    sent = 0
+    m = cfg.get("machine", "?")
+    with open(led, "rb") as f:
+        f.seek(off)
+        chunk = f.read()
+    cut = chunk.rfind(b"\n") + 1                   # whole lines only
+    for line in chunk[:cut].splitlines():
+        try:
+            ev = json.loads(line)
+        except Exception:
+            continue
+        if ev.get("ev") != "end" or (ev.get("seconds") or 0) < LONG_S:
+            continue
+        mins = int(ev["seconds"] // 60)
+        dur = f"{mins // 60} h {mins % 60} min" if mins >= 60 else f"{mins} min"
+        if ev.get("stopped"):
+            title, pr, body = f"Stopped early: {ev.get('job')}", "default", f"after {dur}: {ev['stopped']}"
+        elif ev.get("rc"):
+            title, pr, body = f"Failed: {ev.get('job')}", "high", f"exit {ev['rc']} after {dur}"
+        else:
+            title, pr, body = f"Done: {ev.get('job')}", "default", f"finished in {dur}"
+        sent += push(cfg, f"[{m}] {title}", body, pr, "", opener)
+    st["ledger_offset"] = off + cut
+    _save_json(d / STATE, st)
+    return sent
+
+
+def _pid_alive(pid: int) -> bool:
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    import ctypes
+    h = ctypes.windll.kernel32.OpenProcess(0x1000, False, int(pid))
+    if not h:
+        return False
+    code = ctypes.c_ulong()
+    ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+    ctypes.windll.kernel32.CloseHandle(h)
+    return code.value == 259
+
+
+def _last_line(path: str) -> str:
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 8192))
+            lines = [l.strip() for l in f.read().decode("utf-8", "replace").splitlines() if l.strip()]
+        return lines[-1][:300] if lines else ""
+    except OSError:
+        return ""
+
+
+def _tail_text(path: str) -> str:
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 8192))
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def follow_pass(cfg: dict, d: str, now: float | None = None, alive=_pid_alive, opener=None) -> int:
+    import re
+    import time as _t
+    now = now or _t.time()
+    fd = Path(d) / "follow"
+    if not fd.is_dir():
+        return 0
+    m = cfg.get("machine", "?")
+    sent = 0
+    for p in sorted(fd.glob("*.json")):
+        try:
+            j = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        name, sf = j["name"], j["status_file"]
+        text = _tail_text(sf)
+        last = _last_line(sf)
+        try:
+            mtime = os.path.getmtime(sf)
+        except OSError:
+            mtime = None
+        end = None
+        if j.get("fail") and re.search(j["fail"], text):
+            end = ("Failed", "high")
+        elif j.get("done") and re.search(j["done"], text):
+            end = ("Done", "default")
+        elif j.get("pid") and not alive(int(j["pid"])):
+            end = ("Ended (process gone, no done line)", "high")
+        if end:
+            sent += push(cfg, f"[{m}] {end[0]}: {name}", last or "(status file empty)", end[1], "", opener)
+            os.replace(p, p.with_suffix(".ended"))
+            continue
+        if mtime and now - mtime >= j.get("stall", 90) * 60 and not j.get("stall_sent"):
+            sent += push(cfg, f"[{m}] Stalled? {name}", f"status unchanged for {int((now - mtime) / 60)} min\n{last}",
+                         "default", "", opener)
+            j["stall_sent"] = True
+        elif mtime and now - mtime < j.get("stall", 90) * 60:
+            j["stall_sent"] = False
+        if now - j.get("last_push", 0) >= j.get("every", 120) * 60:
+            sent += push(cfg, f"[{m}] Progress: {name}", last or "(no status yet)", "low", "", opener)
+            j["last_push"] = now
+        _save_json(p, j)
+    return sent
+
+
 def _main(argv) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
@@ -131,6 +282,27 @@ def _main(argv) -> int:
         cfg["hc_ping_url"] = url
         save(cfg)
         print(f"saved to {settings_path()} (not printed); a ping now: {'ok' if ping(cfg) else 'FAILED'}")
+        return 0
+    if argv[0] == "follow" and len(argv) >= 3:
+        import time as _t
+
+        def opt(k, default=None, cast=str):
+            return cast(argv[argv.index(k) + 1]) if k in argv else default
+        j = {"name": argv[1], "status_file": os.path.abspath(argv[2]), "done": opt("--done"), "fail": opt("--fail"),
+             "pid": opt("--pid", None, int), "every": opt("--every", 120, int), "stall": opt("--stall", 90, int),
+             "last_push": _t.time()}
+        fd = Path(runlog.status_dir()) / "follow"
+        fd.mkdir(parents=True, exist_ok=True)
+        _save_json(fd / f"{argv[1]}.json", j)
+        push(cfg, f"[{cfg.get('machine', '?')}] Following: {argv[1]}",
+             f"progress every {j['every']} min, stall after {j['stall']} min\n{_last_line(j['status_file'])}", "low")
+        print(f"following {argv[1]}: {fd / (argv[1] + '.json')}")
+        return 0
+    if argv[0] == "follows":
+        fd = Path(runlog.status_dir()) / "follow"
+        for p in sorted(fd.glob("*.json")) if fd.is_dir() else []:
+            j = json.loads(p.read_text(encoding="utf-8"))
+            print(f"{j['name']}: {j['status_file']} (every {j['every']} min)")
         return 0
     if argv[0] == "test":
         print("push:", "ok" if push(cfg, f"[{cfg.get('machine', '?')}] Watchdog alerts work",

@@ -61,3 +61,72 @@ def test_ping_and_settings_roundtrip(tmp_path):
     alerts.save(CFG, str(tmp_path))
     assert alerts.load(str(tmp_path)) == CFG
     assert alerts.load(str(tmp_path / "missing")) == {}
+
+
+def _ledger(d, *events):
+    import json as _j
+    with open(d / "runs.jsonl", "a", encoding="utf-8") as f:
+        for e in events:
+            f.write(_j.dumps(e) + "\n")
+
+
+def test_ledger_completions_long_runs_only(tmp_path):
+    op = FakeOpener()
+    _ledger(tmp_path, {"ev": "end", "job": "old", "seconds": 9999, "rc": 0})
+    assert alerts.ledger_completions(CFG, str(tmp_path), opener=op) == 0      # first pass: no backlog
+    _ledger(tmp_path, {"ev": "end", "job": "site", "seconds": 40, "rc": 1},
+            {"ev": "end", "job": "pull", "seconds": 3 * 3600 + 120, "rc": 0},
+            {"ev": "end", "job": "big", "seconds": 3600, "rc": 2},
+            {"ev": "end", "job": "dump", "seconds": 7200, "rc": 75, "stopped": "time budget used up"})
+    assert alerts.ledger_completions(CFG, str(tmp_path), opener=op) == 3
+    titles = [h["Title"] for _, h, _ in op.calls]
+    assert titles == ["[pc] Done: pull", "[pc] Failed: big", "[pc] Stopped early: dump"]
+    assert op.calls[0][2].decode() == "finished in 3 h 2 min"
+    assert alerts.ledger_completions(CFG, str(tmp_path), opener=op) == 0      # nothing twice
+
+
+def _follow(tmp_path, **kw):
+    import json as _j
+    sf = tmp_path / "STATUS.txt"
+    sf.write_text("week 1/5 start\n", encoding="utf-8")
+    (tmp_path / "follow").mkdir(exist_ok=True)
+    j = {"name": "gap", "status_file": str(sf), "done": "DONE", "fail": "FAILED", "pid": None, "every": 120,
+         "stall": 90, "last_push": 0, **kw}
+    (tmp_path / "follow" / "gap.json").write_text(_j.dumps(j), encoding="utf-8")
+    return sf
+
+
+def test_follow_progress_then_done(tmp_path):
+    import os as _o
+    import time as _t
+    sf = _follow(tmp_path)
+    op = FakeOpener()
+    now = _t.time()
+    assert alerts.follow_pass(CFG, str(tmp_path), now=now, opener=op) == 1    # first progress push
+    assert op.calls[-1][1]["Title"] == "[pc] Progress: gap" and op.calls[-1][1]["Priority"] == "low"
+    assert alerts.follow_pass(CFG, str(tmp_path), now=now + 600, opener=op) == 0   # not again within 'every'
+    with open(sf, "a") as f:
+        f.write("DONE\n")
+    assert alerts.follow_pass(CFG, str(tmp_path), now=now + 900, opener=op) == 1
+    assert op.calls[-1][1]["Title"] == "[pc] Done: gap"
+    assert not (tmp_path / "follow" / "gap.json").exists() and (tmp_path / "follow" / "gap.ended").exists()
+    assert alerts.follow_pass(CFG, str(tmp_path), now=now + 1800, opener=op) == 0
+
+
+def test_follow_fail_pid_gone_and_stall(tmp_path):
+    import os as _o
+    import time as _t
+    sf = _follow(tmp_path, pid=123, last_push=_t.time())
+    op = FakeOpener()
+    old = _t.time() - 100 * 60
+    _o.utime(sf, (old, old))
+    assert alerts.follow_pass(CFG, str(tmp_path), alive=lambda p: True, opener=op) == 1
+    assert op.calls[-1][1]["Title"] == "[pc] Stalled? gap"
+    assert alerts.follow_pass(CFG, str(tmp_path), alive=lambda p: True, opener=op) == 0   # stall said once
+    assert alerts.follow_pass(CFG, str(tmp_path), alive=lambda p: False, opener=op) == 1
+    assert op.calls[-1][1]["Title"].startswith("[pc] Ended (process gone")
+    sf2 = _follow(tmp_path)
+    with open(sf2, "a") as f:
+        f.write("2026 FAILED: 1 of 5 weeks\n")
+    assert alerts.follow_pass(CFG, str(tmp_path), opener=op) == 1
+    assert op.calls[-1][1]["Title"] == "[pc] Failed: gap" and op.calls[-1][1]["Priority"] == "high"

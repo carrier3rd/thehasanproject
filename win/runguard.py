@@ -1030,6 +1030,8 @@ def cmd_watch(a) -> int:
         import alerts
         cfg = alerts.load(str(d))
         alerts.notify_new(cfg, before, g.entries)
+        alerts.ledger_completions(cfg, str(d))
+        alerts.follow_pass(cfg, str(d))
         alerts.ping(cfg)
     except Exception as ex:
         print(f"alerts skipped: {ex}")
