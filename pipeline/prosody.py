@@ -1,11 +1,13 @@
 """Prosody markers per transcript segment: pitch, loudness, speaking rate, pauses.
 
-Why (owner, 2026-12-12): the audio leaves the PC after transcription, and pitch and loudness cannot be rebuilt from a
+Why (owner, 2026-12-12; inflections added the same day): the audio leaves the PC after transcription, and pitch and loudness cannot be rebuilt from a
 transcript. So process.py measures them while the audio is still here and stores a few numbers on every segment:
 
     seg["pros"] = {"f0": median pitch Hz, "f0lo": 10th pct Hz, "f0hi": 90th pct Hz, "vf": share of frames voiced,
                    "db": median loudness dB, "dbhi": 90th pct dB, "sps": syllables per second while talking,
-                   "wps": words per second over the segment, "pz": pauses >= 0.25 s inside the segment}
+                   "wps": words per second over the segment, "pz": pauses >= 0.25 s inside the segment,
+                   "up"/"dn": phrase ends with an upward/downward inflection (>= 2 semitones), "ends": phrase
+                   ends that had enough pitch to judge, "endst": the last phrase end's movement in semitones}
 
 Pitch is Praat's autocorrelation tracker (parselmouth), 60-500 Hz, 10 ms steps. Loudness is Praat intensity in dB
 (relative: the stream's mixing changes it, so compare a speaker with themself, not across streams). Pitch and loudness
@@ -31,6 +33,10 @@ F0_MIN, F0_MAX = 60.0, 500.0
 MIN_VOICED = 10          # frames (100 ms) of voiced pitch before f0 is reported
 SPAN_S = 1800.0          # audio is measured 30 minutes at a time
 PAD_S = 30.0             # extra audio past each span so segments that straddle the edge are whole
+INFL_ST = 2.0            # semitones of pitch movement at a phrase end that count as an up/down inflection
+END_S, END_FRAMES = 0.4, 8   # the phrase end: the last 8 voiced 10 ms frames within its last 0.4 s
+REF_S = 0.6              # compared with the 0.6 s before that
+MAX_ST = 12.0            # bigger moves are pitch-tracker octave errors and are skipped
 
 
 def syllables(word: str) -> int:
@@ -84,6 +90,38 @@ def measure(seg_start: float, seg_end: float, t0: float, pt, f0, it, db) -> dict
     return out
 
 
+def inflections(seg: dict, t0: float, pt, f0) -> dict:
+    """Upward / downward inflections at phrase ends (a phrase ends at a pause >= PAUSE_S or the segment's last word).
+    The pitch of the last voiced frames before the end (up to END_FRAMES, within END_S) against the stretch just
+    before it (REF_S): a move of >= INFL_ST semitones up is an upward inflection, down a downward one.
+    up/dn: counts; ends: phrase ends with enough voiced pitch to judge; endst: the segment's last move in semitones."""
+    words = [w for w in seg.get("words") or [] if w.get("start") is not None and w.get("end") is not None]
+    out = {"up": 0, "dn": 0, "ends": 0, "endst": None}
+    if not words:
+        return out
+    last = [i for i in range(len(words) - 1) if words[i + 1]["start"] - words[i]["end"] >= PAUSE_S] + [len(words) - 1]
+    first = [0] + [i + 1 for i in last[:-1]]
+    for a, b in zip(first, last):
+        p0, we = words[a]["start"] - t0, words[b]["end"] - t0
+        fin = f0[(pt >= max(p0, we - END_S)) & (pt < we)]
+        fin = fin[~np.isnan(fin)][-END_FRAMES:]
+        cut = we - END_S
+        ref = f0[(pt >= max(p0, cut - REF_S)) & (pt < cut)]
+        ref = ref[~np.isnan(ref)]
+        if len(fin) < 5 or len(ref) < 8:
+            continue
+        st = 12 * np.log2(np.median(fin) / np.median(ref))
+        if abs(st) > MAX_ST:     # an octave jump is the tracker halving/doubling, not speech: not judged
+            continue
+        out["ends"] += 1
+        out["up"] += st >= INFL_ST
+        out["dn"] += st <= -INFL_ST
+        if b == last[-1]:
+            out["endst"] = round(float(st), 1)
+    out["up"], out["dn"] = int(out["up"]), int(out["dn"])
+    return out
+
+
 def add_prosody(segments: list[dict], load, total_s: float, log=None) -> int:
     """Add seg["pros"] to every segment. load(start, end) -> 16 kHz mono float32 for [start, end) seconds.
     Returns how many segments got pitch. Reads the audio SPAN_S at a time."""
@@ -100,7 +138,8 @@ def add_prosody(segments: list[dict], load, total_s: float, log=None) -> int:
             audio = load(start, stop)
             pt, f0, it, db = tracks(audio)
             for s in here:
-                s["pros"] = {**measure(s["start"], min(s["end"], stop), start, pt, f0, it, db), **timing(s)}
+                s["pros"] = {**measure(s["start"], min(s["end"], stop), start, pt, f0, it, db), **timing(s),
+                             **inflections(s, start, pt, f0)}
                 with_f0 += s["pros"]["f0"] is not None
             del audio
             if log:
