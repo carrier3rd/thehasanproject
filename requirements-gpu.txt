@@ -8,3 +8,4 @@ huggingface-hub>=0.34,<1.0
 numpy
 pyyaml
 tqdm
+praat-parselmouth==0.4.7   # prosody.py: pitch and loudness per segment (owner, 2026-12-12)

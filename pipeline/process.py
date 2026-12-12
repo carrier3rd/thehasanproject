@@ -399,6 +399,10 @@ def process_one(audio_path: Path, dest: Path, models: Models, model_name: str, c
     mp = P(cfg, "muted") / f"{vid}.json"
     segments = drop_muted(segments, json.loads(mp.read_text()) if mp.exists() else [])
     segments = drop_repeats(segments, cfg["hallucination_repeat_n"])
+    # Dec 12 2026 (owner): pitch, loudness and rate per segment, measured now because the audio leaves after this.
+    from prosody import safe_add_prosody
+    log.info("%s: prosody", vid)
+    safe_add_prosody(segments, lambda s, e: load_span(audio_path, s, e), total, log)
     save_embs(dest.with_name(f"{vid}.emb.npz"), embs)
     write_json(dest, finish(vid, model_name, bounds, segments, embs, cfg))
     return total, time.time() - t0
