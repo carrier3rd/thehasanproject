@@ -22,6 +22,16 @@ Progress and completion (added Dec 11 2026, owner: "notifications of incremental
     otherwise a quiet progress push (last line of the status file) every `every` minutes, and one "stalled?" push
     when the file has not changed for `stall` minutes.
 
+Every scheduled task (added Dec 11 2026, owner: "push notifications for any scheduled tasks that complete"):
+  - each pass reads every Task Scheduler task in the root folder (vendor tasks left out: OURS below) and compares its
+    last run time with the last pass. A run that has finished since gets a push: done (result 0), "killed at its time
+    limit" (267014) or failed (any other result). A task still running is reported at the pass after it ends.
+  - FREQUENT tasks (repeating more often than every 2 h, or kept alive at logon/boot) push only when they fail, or
+    when a pass saw them still running (a run long enough to have done real work, e.g. VOD after-stream transcribing
+    a stream), so the 15-minute site builds and quick checks do not send ~300 pushes a day.
+  - a task name never seen before gets one "new scheduled task" push (so it can be put on the calendar).
+  The first pass only records what exists (no backlog of pushes).
+
 Commands:
   python win/alerts.py follow NAME STATUS_FILE [--done REGEX] [--fail REGEX] [--pid N] [--every MIN] [--stall MIN]
   python win/alerts.py follows                  list followed jobs
@@ -257,6 +267,86 @@ def follow_pass(cfg: dict, d: str, now: float | None = None, alive=_pid_alive, o
             sent += push(cfg, f"[{m}] Progress: {name}", last or "(no status yet)", "low", "", opener)
             j["last_push"] = now
         _save_json(p, j)
+    return sent
+
+
+FREQUENT_MIN = 120
+TASK_PS = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$out = @()
+foreach ($t in (Get-ScheduledTask -TaskPath '\')) {
+  $a = $t.Actions | Select-Object -First 1
+  $act = ([string]$a.Execute + ' ' + [string]$a.Arguments + ' ' + [string]$a.WorkingDirectory)
+  $i = $t | Get-ScheduledTaskInfo
+  $rep = 99999; $keep = $false
+  foreach ($g in $t.Triggers) {
+    $c = $g.CimClass.CimClassName
+    if ($c -match 'Logon|Boot') { $keep = $true }
+    if ($g.Repetition.Interval) { $m = [Xml.XmlConvert]::ToTimeSpan($g.Repetition.Interval).TotalMinutes; if ($m -lt $rep) { $rep = $m } }
+  }
+  $last = if ($i.LastRunTime -and $i.LastRunTime.Year -gt 2000) { $i.LastRunTime.ToString('yyyy-MM-ddTHH:mm:ss') } else { $null }
+  $out += [pscustomobject]@{ name = $t.TaskName; state = [string]$t.State; last = $last; result = $i.LastTaskResult;
+    rep = $rep; keep = $keep; act = $act }
+}
+$out | ConvertTo-Json -Depth 3 -Compress
+"""
+# Our tasks: the action runs something under a user folder, and it is not a browser/vendor helper.
+NOT_OURS = ("\\Google\\", "\\Microsoft\\", "OneDrive", "\\HP\\", "HPPrint", "Warranty")
+RESULT_TEXT = {0: "done", 267014: "killed at its time limit", 1: "failed (exit 1)", 2147946720: "refused to start",
+               2147750687: "skipped: still running from before"}
+
+
+def query_tasks() -> list[dict]:
+    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", TASK_PS], capture_output=True,
+                       text=True, encoding="utf-8", timeout=120)
+    data = json.loads(r.stdout or "[]")
+    return data if isinstance(data, list) else [data]
+
+
+def ours(t: dict) -> bool:
+    act = t.get("act") or ""
+    return ("\\Users\\" in act or "/Users/" in act) and not any(x in act for x in NOT_OURS)
+
+
+def task_completions(cfg: dict, d: str, tasks: list[dict] | None = None, opener=None) -> int:
+    d = Path(d)
+    st = _state(d)
+    tasks = [t for t in (query_tasks() if tasks is None else tasks) if ours(t)]
+    seen = st.get("tasks")
+    first = seen is None
+    seen = seen or {}
+    m = cfg.get("machine", "?")
+    sent = 0
+    for t in tasks:
+        name, last = t["name"], t.get("last")
+        prev = seen.get(name)
+        if prev is None:
+            seen[name] = {"last": last}
+            if not first:
+                sent += push(cfg, f"[{m}] New scheduled task: {name}",
+                             "Not on the calendar yet: ask Claude to add it (and describe it).", "default", "", opener)
+            continue
+        if t.get("state") == "Running":
+            prev["long"] = True                         # seen running at a pass: this run did real work
+            continue                                   # report when it ends
+        if not last or last == prev.get("last"):
+            continue                                   # no new run
+        long_run = prev.get("long", False)
+        seen[name] = {"last": last}
+        res = t.get("result")
+        if res in (267009, 267011):                     # running / never run
+            continue
+        frequent = t.get("keep") or (t.get("rep") or 99999) < FREQUENT_MIN
+        ok = res == 0
+        if frequent and ok and not long_run:            # a quick check that found nothing to do
+            continue
+        what = RESULT_TEXT.get(res, f"failed (result {res})")
+        title = f"{'Done' if ok else 'Failed'}: {name}"
+        sent += push(cfg, f"[{m}] {title}", f"{what}; run started {last.replace('T', ' ')}",
+                     "default" if ok else "high", "", opener)
+    st["tasks"] = seen
+    _save_json(d / STATE, st)
     return sent
 
 

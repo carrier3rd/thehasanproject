@@ -130,3 +130,39 @@ def test_follow_fail_pid_gone_and_stall(tmp_path):
         f.write("2026 FAILED: 1 of 5 weeks\n")
     assert alerts.follow_pass(CFG, str(tmp_path), opener=op) == 1
     assert op.calls[-1][1]["Title"] == "[pc] Failed: gap" and op.calls[-1][1]["Priority"] == "high"
+
+
+def T(name, last, result=0, state="Ready", rep=99999, keep=False):
+    return {"name": name, "last": last, "result": result, "state": state, "rep": rep, "keep": keep,
+            "act": r"C:\Users\x\py.exe job.py"}
+
+
+def test_task_completions(tmp_path):
+    op = FakeOpener()
+    d = str(tmp_path)
+    base = [T("daily", "2026-12-10T02:30:00"), T("site", "2026-12-11T10:00:00", rep=15),
+            T("after", "2026-12-11T10:00:00", rep=15), T("vendor", "2026-12-11T10:00:00")]
+    base[3]["act"] = r"C:\Program Files\HP\x.exe"
+    assert alerts.task_completions(CFG, d, base, opener=op) == 0            # first pass: record only
+    nxt = [T("daily", "2026-12-11T02:30:00"), T("site", "2026-12-11T10:15:00", rep=15),
+           T("after", "2026-12-11T10:15:00", rep=15, state="Running"), T("new one", "2026-12-11T10:00:00")]
+    assert alerts.task_completions(CFG, d, nxt, opener=op) == 2              # daily done + new task
+    assert [h["Title"] for _, h, _ in op.calls] == ["[pc] Done: daily", "[pc] New scheduled task: new one"]
+    nxt2 = [T("daily", "2026-12-11T02:30:00"), T("site", "2026-12-11T10:30:00", 1, rep=15),
+            T("after", "2026-12-11T10:15:00", rep=15), T("new one", "2026-12-11T10:00:00")]
+    # 'after' was seen running, so its finish is pushed even though it is frequent; the failed site run is pushed
+    assert alerts.task_completions(CFG, d, nxt2, opener=op) == 2
+    nxt3 = [T("daily", "2026-12-11T02:30:00"), T("site", "2026-12-11T10:45:00", rep=15),
+            T("after", "2026-12-11T10:45:00", rep=15), T("new one", "2026-12-11T10:00:00")]
+    assert alerts.task_completions(CFG, d, nxt3, opener=op) == 0             # quick frequent runs stay quiet
+    titles = [h["Title"] for _, h, _ in op.calls]
+    assert titles[2:] == ["[pc] Failed: site", "[pc] Done: after"]
+
+
+def test_task_long_frequent_run(tmp_path):
+    op = FakeOpener()
+    d = str(tmp_path)
+    alerts.task_completions(CFG, d, [T("after", "2026-12-11T10:00:00", rep=15)], opener=op)
+    alerts.task_completions(CFG, d, [T("after", "2026-12-11T10:15:00", rep=15, state="Running")], opener=op)
+    assert alerts.task_completions(CFG, d, [T("after", "2026-12-11T10:15:00", rep=15)], opener=op) == 1
+    assert op.calls[-1][1]["Title"] == "[pc] Done: after"

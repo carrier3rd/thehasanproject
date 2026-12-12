@@ -1030,7 +1030,7 @@ def cmd_watch(a) -> int:
         import alerts
         cfg = alerts.load(str(d))
         alerts.notify_new(cfg, before, g.entries)
-        alerts.ledger_completions(cfg, str(d))
+        alerts.task_completions(cfg, str(d))         # every scheduled task (replaces the ledger pushes: no doubles)
         alerts.follow_pass(cfg, str(d))
         alerts.ping(cfg)
     except Exception as ex:
