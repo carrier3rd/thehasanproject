@@ -29,7 +29,7 @@ SETS = {
                    "60 short clips from two streams, shuffled. Pick who you hear. If it's not Hasan and you know who it "
                    "is, type the name."),
     "voice-test-destiny": ("voice_test_destiny_dir", "qa/voice-test-destiny", "Destiny",
-                           "60 short clips from Destiny podcast-feed episodes across 2026, shuffled. Pick who you hear. "
+                           "Short clips from Destiny podcast-feed episodes across 2026, shuffled. Pick who you hear. "
                            "If it's not Destiny and you know who it is, type the name. The words under each clip are "
                            "the transcript, so what is said can tell you who it is, too."),
 }
