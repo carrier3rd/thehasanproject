@@ -61,7 +61,7 @@ def timing(seg: dict) -> dict:
     talk = (words[-1]["end"] - words[0]["start"]) - sum(g for g in gaps if g >= PAUSE_S)
     syl = sum(syllables(w["word"]) for w in words)
     return {"sps": round(syl / talk, 2) if talk > 0.2 else None, "wps": round(len(words) / dur, 2),
-            "pz": sum(g >= PAUSE_S for g in gaps)}
+            "pz": int(sum(g >= PAUSE_S for g in gaps))}
 
 
 def tracks(audio: np.ndarray, sr: int = SR):
