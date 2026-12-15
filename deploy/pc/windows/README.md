@@ -48,7 +48,7 @@ night_runner.sh, run_now.sh):
    `conhost.exe --headless <project>\.venv\Scripts\python.exe <runner.py> run --until 06:00`, start in the project
    folder, no time limit, allowed on battery: "VOD night transcription" daily at 00:00, and "VOD transcription run
    now" with no trigger for daytime runs. The runner holds a lock, so a second start exits.
-   "VOD after-stream" (2026-12-04): same action with `runner.py after`, daily 00:05 repeating every 15 min for 24 h,
+   "VOD after-stream" (2026-12-04): same action with `runner.py after`, daily 00:10 repeating every 15 min for 24 h (moved from 00:05 on 2026-12-14: at :05/:20/:35/:50 it kept hitting the live draft's pieces, which hold runner.lock, and a check never waits),
    limit 3 h, priority 9. Each check is one ~2 s ssh call; a finished stream with no transcript is transcribed at
    once and the hub's "VOD hub publish" task is started, so it is on the site ~1 h after the stream ends instead of
    the next day. The night run waits for a running after-stream check instead of skipping the night.
