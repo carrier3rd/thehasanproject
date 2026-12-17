@@ -946,16 +946,14 @@ def create_app(cfg: dict, mode: str = "public") -> FastAPI:
             finally:
                 fcon.close()
             done = not left or (newest and oldest and oldest < chatflags.week_days(chatflags.week_of(newest))[0])
-            items.append(item("chat", "Weekly trophies: chat check", "reel.html?view=trophies", mtime(flags_db),
+            items.append(item("chat", "Chat check: hateful messages flagged in stream chat", "videos.html", mtime(flags_db),
                               through if not left else None, "current" if done and state(through) == "current" else "working",
                               f"{left:,} messages still to check" if left else "all chat checked"))
         except (sqlite3.Error, OSError, ValueError, AttributeError):
             pass
         if feat_dir is not None:
             for key, label, page, name in (("spotlight", "Spotlight", "spotlight.html", "stories.json"),
-                                           ("chatvs", "Chat vs Hasan", "chatvs.html", "chatvs.json"),
-                                           ("receipts", "Receipts", "receipts.html", "receipts.json"),
-                                           ("quiz", "Quiz", "quiz.html", "quiz.json")):
+                                           ("receipts", "Receipts", "receipts.html", "receipts.json")):
                 up = mtime(feat_dir / name)             # rebuilt nightly: current once built after the last publish
                 items.append(item(key, label, page, up, newest if up and published and up >= published else None,
                                   "current" if up and published and up >= published else "working"))
@@ -1105,7 +1103,7 @@ def create_app(cfg: dict, mode: str = "public") -> FastAPI:
 
     @app.get("/{path:path}")
     def static(path: str):
-        path = path or "thisweek.html"      # the landing page is the "This week" feed; the old hub is home.html, the weekly reel reel.html, search index.html
+        path = path or "thisweek.html"      # the landing page is the "This week" feed; the weekly reel reel.html, search index.html
         for base in static_dirs:
             target = (base / path).resolve()
             if target.is_file() and base.resolve() in target.parents:

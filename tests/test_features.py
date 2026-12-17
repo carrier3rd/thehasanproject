@@ -117,7 +117,7 @@ def feat(project, tmp_path, monkeypatch):
     cfg = load_config(alt / "config.yaml")
     cfg["reel"] = {**(cfg.get("reel") or {}), "backend": "subscription", "cli_workers": 1}
     cfg["features"] = {"reddit_dir": str(rd), "part_min_lines": 1, "receipt_min_positions": 2, "story_min_minutes": 1,
-                       "chatvs_min_pushback": 5, "chatvs_per_stream": 2, "cli_workers": 1,
+                       "chatvs_min_pushback": 5, "chatvs_max_requests": 40, "chatvs_per_stream": 2, "cli_workers": 1,
                        "orbit": [{"name": "Frogan", "group": "orbit", "tie": "moderate", "variants": ["Frogan"]},
                                  {"name": "Nobody", "group": "proximity", "tie": "loose", "variants": ["Zz"]}]}
     fake = FakeClaude()
@@ -245,7 +245,7 @@ def test_site_serves_features_and_admin_review(feat):
     [t] = client.get("/api/features/timelines").json()["timelines"]
     assert [p["quote"] for p in t["positions"]][0] == EARLY and LATE in [p["quote"] for p in t["positions"]]
     assert "all_positions" not in client.get(f"/api/features/story/{sid}").text
-    for page in ("spotlight.html", "receipts.html", "chatvs.html", "quiz.html", "home.html"):
+    for page in ("spotlight.html", "receipts.html"):
         assert client.get("/" + page).status_code == 200
     assert client.get("/review.html").status_code == 404                     # the review page is admin only
     assert admin.get("/review.html").status_code == 200

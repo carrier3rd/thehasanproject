@@ -54,7 +54,8 @@ DEFAULTS = {
     # go to the receipt finder together, at most theme_max_positions per request (spread evenly over the whole period)
     "themes_effort": "medium", "themes_batch": 150, "themes_max_requests": 4, "theme_max_positions": 150,
     "receipt_min_positions": 4, "receipt_min_days": 7, "receipt_context_s": 120,
-    "chatvs_effort": "medium", "chatvs_max_requests": 40, "chatvs_min_pushback": 12, "chatvs_ratio": 2.5,
+    # chatvs_max_requests 0: the Chat vs Hasan page was cut (owner, 2026-12-17: little used), so no Claude requests for it
+    "chatvs_effort": "medium", "chatvs_max_requests": 0, "chatvs_min_pushback": 12, "chatvs_ratio": 2.5,
     "chatvs_deleted_min": 30, "chatvs_per_stream": 4,
     "reddit_dir": "", "reddit_top_posts": 8,
     "story_min_minutes": 8, "story_min_reddit": 30,

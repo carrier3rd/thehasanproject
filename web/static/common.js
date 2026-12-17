@@ -139,11 +139,12 @@ async function loadConfig() {
 async function chrome(active) {
   const cfg = await loadConfig();
   // the same header as the home page (thisweek.html) on every page: the brand with its prompt, the main links in
-  // bold, the rest lighter (owner, Dec 17 2026: every page should look like the main page)
+  // bold, the rest lighter (owner, Dec 17 2026: every page should look like the main page). Receipts is out of the
+  // nav, Chat vs Hasan and Quiz are gone (owner, Dec 17 2026: little used)
   const link = (href, text, tool) => el('a', { href, text, class: tool ? 'tool' : null,
     'aria-current': active === href ? 'page' : null });
   // every page but the search page itself gets a search box in the header; it opens the search page
-  const box = ['index.html', 'home.html'].includes(active) ? null : el('form', { class: 'hsearch', action: 'index.html', role: 'search' },
+  const box = active === 'index.html' ? null : el('form', { class: 'hsearch', action: 'index.html', role: 'search' },
     el('input', { type: 'search', name: 'q', placeholder: 'Search stream and chat…', 'aria-label': 'Search' }),
     el('input', { type: 'hidden', name: 'tab', value: 'transcripts' }));
   const main = document.querySelector('main');
@@ -155,8 +156,7 @@ async function chrome(active) {
       // one row; on a phone it scrolls sideways instead of wrapping onto three lines
       el('nav', { class: 'mainnav main', 'aria-label': 'Main' },
         link('/', 'Latest'), link('spotlight.html', 'Topics'), link('factchecks.html', 'Fact-checks'),
-        link('reel.html', 'Weekly', true), link('receipts.html', 'Receipts', true), link('chatvs.html', 'Chat vs Hasan', true),
-        link('quiz.html', 'Quiz', true), link('index.html', 'Search', true), link('videos.html', 'All streams', true),
+        link('reel.html', 'Weekly', true), link('index.html', 'Search', true), link('videos.html', 'All streams', true),
         link('about.html', 'About', true)), box,
       cfg.mode === 'admin' ? link('flags.html', 'Reports') : null,
       cfg.mode === 'admin' ? link('review.html', 'Review receipts') : null,

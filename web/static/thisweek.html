@@ -217,9 +217,6 @@ body.notes .note { display: block }
     <a href="spotlight.html">Topics</a>
     <a href="factchecks.html">Fact-checks</a>
     <a class="tool" href="reel.html">Weekly</a>
-    <a class="tool" href="receipts.html">Receipts</a>
-    <a class="tool" href="chatvs.html">Chat vs Hasan</a>
-    <a class="tool" href="quiz.html">Quiz</a>
     <a class="tool" href="index.html">Search</a>
     <a class="tool" href="videos.html">All streams</a>
     <a class="tool" href="about.html">About</a>
@@ -253,7 +250,7 @@ body.notes .note { display: block }
 
   <div class="weekhead">
     <div class="eyebrow" id="week-when">Last week · Sun Nov 15 – Sat Nov 21 · 7 streams</div>
-    <h2 class="weektitle">Last week's fact-checks and quotes</h2>
+    <h2 class="weektitle">The most false things he said last week</h2>
   </div>
 
   <section class="stats" id="week-stats" aria-label="Last week in numbers">
@@ -646,13 +643,16 @@ async function loadWeek() {
   if (!w) return;
   for (const n of document.querySelectorAll('.handmade')) n.hidden = n.dataset.week !== w.week;
   const r = await getJSON('/api/reels/' + w.week);
-  const fs = r.fact_checks || [], clips = r.clips || [];
+  const fs = r.fact_checks || [];
   const byId = new Map(fs.map(f => [f.id, f]));
   const wrong = (r.wrong || []).filter(x => byId.has(x.fact_id));   // a withdrawn check drops its clip too
-  const shown = new Set([...wrong.map(x => x.fact_id), ...SHOWN]);
-  // the false/misleading checks without a clip of their own (two checks of the same words share one card)
-  const bad = fs.filter(f => isBad(f) && !isLow(f) && !shown.has(f.id) &&
-    !wrong.some(x => x.video_id === f.video_id && Math.abs(x.t - f.t) < 20)).sort(badFirst);
+  // Last week is only its worst (owner, Dec 17 2026: "just show the most false things he's said"): false verdicts,
+  // not the folded lower-importance ones, most important first, at most WORST_N; two checks of the same words count once
+  const WORST_N = 6, worst = [];
+  for (const f of fs.filter(f => f.verdict === 'false' && !isLow(f) && !SHOWN.has(f.id))
+         .sort((a, b) => (+b.importance || 0) - (+a.importance || 0) || b.date.localeCompare(a.date) || a.t - b.t))
+    if (worst.length < WORST_N && !worst.some(g => g.video_id === f.video_id && Math.abs(g.t - f.t) < 20)) worst.push(f);
+  const clipIdx = new Map(wrong.map((x, i) => [x.fact_id, [x, i]]));
   const d0 = w.week.replace(/-/g, ''), d1 = w.week_end.replace(/-/g, '');
   $('#week-when').textContent = `Last week · ${dayLabel(d0)} – ${dayLabel(d1)} · ${(r.streams || []).length} streams`;
   const nf = fs.filter(f => f.verdict === 'false').length, nm = fs.filter(f => f.verdict === 'misleading').length;
@@ -662,14 +662,11 @@ async function loadWeek() {
     stat('Streams', el('div', { class: 'v', text: String((r.streams || []).length) }), `${plainDay(d0)} – ${plainDay(d1)}`),
     stat('Claims checked', el('div', { class: 'v' }, `${fs.length} · `, el('span', { class: 'bad', text: String(nf + nm) })), `${nf} false, ${nm} misleading`),
     stat('Got right', el('div', { class: 'v', text: String(fs.length - nf - nm - nu) }), 'accurate or mostly accurate'),
-    stat('On the record', el('div', { class: 'v', text: String(wrong.length + clips.length) }),
-      `${wrong.length} wrong on camera, ${clips.length} other clip${clips.length === 1 ? '' : 's'}`));
-  // wrong-on-camera cards newest first, false first (i stays the reel's own index for the clip link); any already
-  // shown in the top section are left out
-  const wrongCards = wrong.map((x, i) => [x, i]).filter(([x]) => !SHOWN.has(x.fact_id))
-    .sort(([a], [b]) => badFirst(byId.get(a.fact_id), byId.get(b.fact_id))).map(([x, i]) => wrongCard(x, byId.get(x.fact_id), w.week, i));
-  CARDS.splice(0, CARDS.length, ...wrongCards, ...[...clips].sort((a, b) => (b.date || '').localeCompare(a.date || '')).map(clipCard),
-    ...bad.map(factCard), ...CARDS.filter(c => c.placeholder));
+    stat('False', el('div', { class: 'v' }, el('span', { class: 'bad', text: String(nf) })),
+      worst.length ? `the ${worst.length} most important below` : 'none important enough to list'));
+  // a false claim with a clip of its own gets "Play the clip" (i stays the reel's own index for the clip link)
+  const worstCards = worst.map(f => clipIdx.has(f.id) ? wrongCard(clipIdx.get(f.id)[0], f, w.week, clipIdx.get(f.id)[1]) : factCard(f));
+  CARDS.splice(0, CARDS.length, ...worstCards, ...CARDS.filter(c => c.placeholder));
   placeBlind();
 }
 
