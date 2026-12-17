@@ -225,15 +225,10 @@ body.notes .note { display: block }
 
 <main class="wrap" id="top">
   <section class="latest" aria-labelledby="latest-h">
-    <div class="eyebrow" id="latest-when">Latest stream · Wed Nov 25 · 8.7 hours</div>
-    <h1 id="latest-h">The H3 fallout, a MAGA mom, an Army blast in Iowa, and three hours of GTA VI</h1>
+    <div class="eyebrow" id="latest-when">Latest stream</div>
+    <h1 id="latest-h">Loading the latest stream…</h1>
     <p class="lede">What Hasan covered on his most recent stream, in order, with a link to each moment.</p>
-    <div class="stats" id="latest-stats" aria-label="The latest stream in numbers">
-      <div class="stat"><div class="k">GTA VI</div><div class="v">3.2 h</div><div class="s">end of chapter 3, start of 4</div></div>
-      <div class="stat"><div class="k">MAGA-parent talk</div><div class="v">1.7 h</div><div class="s">Necessary Conversation</div></div>
-      <div class="stat"><div class="k">H3 &amp; xQc drama</div><div class="v">1.4 h</div><div class="s">Ethan Klein, then xQc</div></div>
-      <div class="stat"><div class="k">Iowa blast</div><div class="v">0.5 h</div><div class="s">Army lead azide detonation</div></div>
-    </div>
+    <div class="stats" id="latest-stats" aria-label="The latest stream in numbers" hidden></div>
     <ol class="segs" id="segs" aria-label="What happened, in order"></ol>
     <details class="more padsegs" id="segs-more" hidden><summary id="segs-more-sum">Also on stream</summary>
       <ol class="segs" id="segs-pad" aria-label="Games and chatting, in order"></ol></details>
@@ -241,23 +236,19 @@ body.notes .note { display: block }
   </section>
 
   <section class="latest" aria-labelledby="checks-h" style="margin-top:-12px">
-    <div class="eyebrow" id="checks-when">Fact-checks · Wed Nov 25</div>
-    <h2 class="weektitle" id="checks-h">What he got wrong on Nov 25</h2>
-    <p class="lede" id="checks-lede">Five claims from the stream, each checked by hand against the sources linked under it.</p>
+    <div class="eyebrow" id="checks-when">Fact-checks</div>
+    <h2 class="weektitle" id="checks-h">What he got wrong</h2>
+    <p class="lede" id="checks-lede">Loading the fact-checks…</p>
     <div class="feed" id="checks-nov25"></div>
     <div id="checks-right"></div>
   </section>
 
   <div class="weekhead">
-    <div class="eyebrow" id="week-when">Last week · Sun Nov 15 – Sat Nov 21 · 7 streams</div>
+    <div class="eyebrow" id="week-when">Last week</div>
     <h2 class="weektitle">The most false things he said last week</h2>
   </div>
 
   <section class="stats" id="week-stats" aria-label="Last week in numbers">
-    <div class="stat"><div class="k">On stream</div><div class="v">64.8 h</div><div class="s">7 streams</div></div>
-    <div class="stat"><div class="k">Top topic</div><div class="v">GTA VI</div><div class="s">21.7 h · a third of the week</div></div>
-    <div class="stat"><div class="k">Streamer drama</div><div class="v">5.9 h</div><div class="s">the H3 / Ethan Klein split</div></div>
-    <div class="stat"><div class="k">Claims checked</div><div class="v">39 · <span class="bad">14</span></div><div class="s">7 false, 7 misleading</div></div>
   </section>
 
   <div class="grid">
@@ -267,7 +258,7 @@ body.notes .note { display: block }
     </div>
 
     <aside class="rail">
-      <section class="panel handmade" data-week="2026-11-15" aria-labelledby="q-h">
+      <section class="panel handmade" data-week="2026-11-15" aria-labelledby="q-h" hidden>
         <div class="eyebrow">Question of the week</div>
         <h3 id="q-h">After GTA VI, what did Hasan spend the most time on last week?</h3>
         <p class="small">He streamed 64.8 hours across 7 streams.</p>
@@ -279,7 +270,7 @@ body.notes .note { display: block }
         </div>
       </section>
 
-      <section class="panel handmade hourspanel" data-week="2026-11-15" aria-labelledby="h-h">
+      <section class="panel handmade hourspanel" data-week="2026-11-15" aria-labelledby="h-h" hidden>
         <h3 id="h-h">Where the hours went</h3>
         <div class="hours" id="hours"></div>
         <p class="small">Hours are estimates from the transcripts.</p>
@@ -287,7 +278,7 @@ body.notes .note { display: block }
     </aside>
   </div>
 
-  <section id="topics" style="margin-top:36px" class="panel handmade" data-week="2026-11-15">
+  <section id="topics" style="margin-top:36px" class="panel handmade" data-week="2026-11-15" hidden>
     <h3>Search last week's topics</h3>
     <p class="small">Every stream is transcribed. Each topic opens a search of everything he said about it.</p>
     <div class="topics">
@@ -368,55 +359,6 @@ const HOURS = [
 ];
 
 // Checked by hand 2026-11-26 against the sources listed on each card.
-const CHECKS_NOV25 = [
-  { id: 'florida-half', kind: 'false', date: 'Wed Nov 25', vid: 'v2940591649', t: 18309,
-    h: 'Says half of Florida\'s population is New Yorkers and Californians',
-    quote: 'Florida takes in more people from other states, blue states specifically, per capita than even Texas does. Half of the Florida population is New Yorkers and Californians.',
-    fix: 'About 1.6 million Floridians, roughly 7%, were born in New York, and California-born residents are a smaller group still. Florida did gain more movers per head than Texas in 2021–23, but in the Census\'s latest estimates (mid-2024 to mid-2025) it gained 22,517 people from other states, against about 67,000 for Texas.',
-    src: [['Census Bureau: population growth slows (Vintage 2025)', 'https://census.gov/newsroom/press-releases/2026/population-growth-slows.html'],
-          ['WPTV: growing number of Floridians have roots in New York', 'https://www.wptv.com/news/local-news/census/growing-number-of-florida-residents-have-roots-in-new-york-latest-census-numbers-show']] },
-  { id: 'srg-terrorism', kind: 'false', date: 'Wed Nov 25', vid: 'v2940591649', t: 17882,
-    h: 'Says the NYPD unit Mamdani disbanded "did not deal with terrorism at all"',
-    quote: 'But basically, the SRG unit did not deal with terrorism at all.',
-    fix: 'The Strategic Response Group was set up in 2015 for both disorder control and counterterrorism, and its counterterrorism work, such as heavy-weapons posts at critical sites, is now moving to the NYPD\'s Intelligence and Counterterrorism Bureau.',
-    more: 'He is right that Mayor Mamdani disbanded the unit on Nov 16, as he promised, and critics such as the NYCLU say protest policing had become its main job.',
-    src: [['CP24: Mamdani disbands controversial NYPD unit (Nov 16, 2026)', 'https://www.cp24.com/news/world/2026/11/16/mamdani-disbands-controversial-nypd-unit/'],
-          ['Common Dreams (2015): NYPD announces the new unit', 'https://commondreams.org/news/2015/01/30/nypd-commissioner-invokes-blacklivesmatter-protests-justify-new-anti-terrorism-unit']] },
-  { id: 'guilfoyle-50m', kind: 'misleading', date: 'Wed Nov 25', vid: 'v2940591649', t: 18986,
-    h: 'Says Kimberly Guilfoyle took "like $50 million" to sell White House access',
-    quote: 'She got fired as well. She took like $50 million from some guy saying that she\'d be able to sell access to the White House.',
-    fix: 'She did step down as ambassador to Greece on Oct 13 after the White House asked her to. But the allegation is about $100,000, not $50 million: a Trump donor says she asked him to pay off her credit card in exchange for access to officials, and says he never paid. She denies it, and nothing has been proven.',
-    more: 'She was engaged to Donald Trump Jr., not married, so not his former daughter-in-law. She was married to Gavin Newsom from 2001 to 2006, as he said.',
-    src: [['GMA: White House asked Guilfoyle to resign', 'https://www.goodmorningamerica.com/news/story/white-house-asked-kimberly-guilfoyle-resign-white-house-137225644'],
-          ['KUTV: Guilfoyle announces resignation from ambassadorship', 'https://kutv.com/news/nation-world/kimberly-guilfoyle-announces-resignation-from-ambassadorship-greece-president-trump-secretary-of-state-marco-rubio']] },
-  { id: 'ncaa-49', kind: 'misleading', date: 'Wed Nov 25', vid: 'v2940591649', t: 16288,
-    h: 'Says Trump\'s ban covered "all 49" transgender athletes in the NCAA',
-    quote: 'Donald Trump banned trans athletes, all 49 of them, from participating in NCAA competitions.',
-    fix: 'The NCAA\'s president told senators in December 2024 that he knew of fewer than 10 transgender athletes among about 510,000. The ban is real: Trump signed an executive order on Feb 5, 2025, and the NCAA changed its policy the next day.',
-    more: 'His point, that very few athletes were affected, holds. The number he gave was too high.',
-    src: [['Athletic Business: fewer than 10 trans athletes competing in the NCAA', 'https://www.athleticbusiness.com/operations/governing-bodies/article/15710780/association-president-tells-senate-panel-there-are-fewer-than-10-trans-athletes-competing-in-ncaa'],
-          ['CBS Sports: NCAA adjusts policy after the executive order', 'https://www.cbssports.com/general/news/ncaa-adjusts-policy-on-transgender-athletes-after-president-trumps-executive-order']] },
-  { id: 'billionaire-1pct', kind: 'misleading', date: 'Wed Nov 25', vid: 'v2940591649', t: 18182,
-    h: 'Says earners like him pay "37% on average" and billionaires "less than 1%"',
-    quote: 'We\'re paying like 37% on average. Billionaires are paying less than 1% of their yearly income growth, their yearly net worth growth in the form of taxes.',
-    fix: '37% is the top tax bracket, not an average rate. ProPublica\'s analysis of IRS data found the 25 richest Americans paid federal income tax equal to 3.4% of their wealth growth in 2014–18. A few were under 1%, such as Warren Buffett (0.1%) and Jeff Bezos (0.98%).',
-    more: 'His broader point, that the very richest often pay a smaller share than salaried earners, is backed by that analysis and by a 2021 White House estimate of 8.2% for the 400 richest families.',
-    src: [['ProPublica: The Secret IRS Files', 'https://www.propublica.org/article/the-secret-irs-files-trove-of-never-before-seen-records-reveal-how-the-wealthiest-avoid-income-tax'],
-          ['ProPublica: how we calculated the true tax rates', 'https://www.propublica.org/article/how-we-calculated-the-true-tax-rates-of-the-wealthiest']] },
-];
-
-const LATEST = 'v2940591649';
-const SEGS = [
-  [1764, 'Pushing back on a critic', 'Politics', 'Reacts to a critic who calls him a liability who "creates rifts within the left", and calls the critic "a cookie-cutter liberal".'],
-  [4213, 'The H3 split, an hour in', 'Drama', 'Hila\'s side of the story, the crew\'s reactions and Ethan Klein\'s Instagram apology, which he says "is not a real apology".'],
-  [8258, 'xQc', 'Drama', 'Recounts their falling-out over gambling sponsorships and says xQc has become "a toxic force in this sphere".'],
-  [9376, 'The Army blast in Iowa', 'News', 'Nearly five tons of lead azide detonated at an Army ammunition plant in Iowa. He says it should have been dealt with long ago, and reads that the Army dropped a cleaner disposal option for the blast.'],
-  [12487, 'A wave of copycat posts', 'Drama', 'Shows near-identical posts saying he called Hakeem Jeffries compromised, and wonders whether it\'s a coordinated smear campaign.'],
-  [13073, 'Necessary Conversation: the MAGA mom', 'Politics', 'A long call with the podcast family and their MAGA mom: ICE, Medicare for All, vaccines, trans athletes, the 2028 race and Mamdani. He calls himself "a law and order socialist".'],
-  [19625, 'Back to GTA VI', 'Gaming', 'Side missions, then the end-of-chapter-3 bank heist at 6:10, and the start of chapter 4.'],
-  [31038, 'Sign-off', 'Other', 'Off to dinner with his family. Tomorrow is the "Jenksgiving" stream.'],
-];
-
 const $ = s => document.querySelector(s);
 const el = (tag, attrs = {}, ...kids) => { const n = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) { if (k === 'text') n.textContent = v; else if (k === 'html') n.innerHTML = v; else n.setAttribute(k, v); }
@@ -534,8 +476,8 @@ function dayLabel(d) {   // "20261125" -> "Wed Nov 25"
 }
 async function loadLatest() {
   let L;
-  try { const r = await fetch('/api/features/latest', { cache: 'no-cache' }); if (!r.ok) return; L = await r.json(); } catch (e) { return; }
-  if (!L || !L.video_id || !Array.isArray(L.segments) || L.segments.length < 3 || !L.headline) return;
+  L = await getJSON('/api/features/latest');
+  if (!L || !L.video_id || !Array.isArray(L.segments) || L.segments.length < 3 || !L.headline) throw new Error('no summary yet');
   const hours = (L.duration || 0) / 3600;
   $('#latest-when').textContent = ['Latest stream', dayLabel(L.upload_date), hours ? hours.toFixed(1) + ' hours' : ''].filter(Boolean).join(' · ');
   $('#latest-h').textContent = L.headline;
@@ -582,7 +524,13 @@ const isLow = f => f.importance != null && f.importance < 3;
 const sev = f => f.verdict === 'false' ? 0 : f.verdict === 'misleading' ? 1 : 2;
 const badFirst = (a, b) => b.date.localeCompare(a.date) || sev(a) - sev(b) || (+b.importance || 0) - (+a.importance || 0) || a.t - b.t;
 let SHOWN = new Set();   // fact-check ids already in the top section; the last-week feed below skips them
-async function getJSON(u) { const r = await fetch(u, { cache: 'no-cache' }); if (!r.ok) throw new Error(r.status); return r.json(); }
+// every request gives up after 15 s, so a stalled one (a phone browser that froze the tab) fails instead of hanging
+async function getJSON(u) {
+  const ac = new AbortController(), to = setTimeout(() => ac.abort(), 15000);
+  try { const r = await fetch(u, { cache: 'no-cache', signal: ac.signal }); if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); }
+  catch (e) { throw new Error(e.name === 'AbortError' ? 'timed out' : (e.message || String(e))); }
+  finally { clearTimeout(to); }
+}
 
 // The top section is every check of this week so far (Sun to today), newest stream first. Before the week's first
 // stream is checked (a Sunday), it falls back to the newest checked day of the week before.
@@ -761,18 +709,42 @@ function openForHash() {
   if (t && t.closest('.clamped')) OPENERS.forEach(f => f());
 }
 
-drawSegs(LATEST, SEGS); drawChips(); drawFeed(); drawHours();
-$('#checks-nov25').replaceChildren(...CHECKS_NOV25.map(card));
-(async () => {
-  await loadLatest();
-  let day = null;
-  try { const L = await getJSON('/api/features/latest'); day = L && L.upload_date; } catch (e) { /* the newest checked day */ }
-  try { await loadChecks(day); } catch (e) { /* the hand-made fallback stays */ }
-  try { await loadWeek(); } catch (e) { /* the hand-made fallback stays */ }
-  try { await loadBlind(); } catch (e) { /* the placeholder card stays */ }
-  try { await loadReceipts(); } catch (e) { /* the placeholder card stays */ }
-  if (location.hash) { openForHash(); const t = document.getElementById(location.hash.slice(1)); if (t) t.scrollIntoView(); }
-})();
+// Start-up (rewritten Dec 17 2026, after the owner's phone showed the old hard-coded Nov 25 section above December):
+// nothing dated is drawn before the live data arrives. Each part loads on its own (one stuck request can't hold up the
+// rest), retries once, and on failure says so on the page with the reason. A part that never finished (the tab was
+// frozen in the background) loads again when the tab comes back.
+CARDS.splice(0, CARDS.length, ...CARDS.filter(c => c.placeholder));
+drawChips(); drawFeed();
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const DONE = {};
+async function part(name, fn, fail) {
+  if (DONE[name] === 'running' || DONE[name] === 'ok') return;
+  DONE[name] = 'running';
+  let err;
+  for (let i = 0; i < 2; i++) {
+    try { await fn(); DONE[name] = 'ok'; return; } catch (e) { err = e; if (!i) await sleep(1500); }
+  }
+  DONE[name] = 'failed';
+  fail(err && err.message || String(err));
+}
+const failNote = (what, why) => `Couldn't load ${what} (${why}). Reload the page to try again.`;
+function startAll() {
+  part('latest', loadLatest, why => { $('#latest-h').textContent = failNote('the latest stream', why); });
+  part('checks', async () => {
+    let day = null;
+    try { const L = await getJSON('/api/features/latest'); day = L && L.upload_date; } catch (e) { /* the newest checked day */ }
+    await loadChecks(day);
+  }, why => { $('#checks-lede').textContent = failNote('the fact-checks', why); $('#checks-nov25').replaceChildren(); });
+  part('week', async () => { await loadWeek(); await loadBlind().catch(() => {}); await loadReceipts().catch(() => {}); },
+    why => { $('#feed').replaceChildren(el('p', { text: failNote("last week's fact-checks", why) })); })
+    .then(() => { if (location.hash) { openForHash(); const t = document.getElementById(location.hash.slice(1)); if (t) t.scrollIntoView(); } });
+}
+startAll();
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  for (const k of Object.keys(DONE)) if (DONE[k] === 'failed') DONE[k] = undefined;
+  startAll();
+});
 try { const a = localStorage.getItem('mock-q2-2026-11-21'); if (a) answer(a); } catch (e) {}
 if (location.hash) { openForHash(); const t = document.getElementById(location.hash.slice(1)); if (t) t.scrollIntoView(); }
 </script>
