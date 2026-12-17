@@ -200,6 +200,12 @@ body.notes .note { display: block }
   .rail { order: 1 }
   .rail .hourspanel, #topics, .latest .small, .latest .lede { display: none }
 }
+/* the nav is one row that scrolls sideways on phones, as on every other page */
+@media (max-width: 860px) {
+  nav.main { flex-basis: 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 0 12px }
+  nav.main::-webkit-scrollbar { display: none }
+  nav.main a { white-space: nowrap }
+}
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important } }
 </style>
 
@@ -210,6 +216,10 @@ body.notes .note { display: block }
     <a href="#top" aria-current="page">Latest</a>
     <a href="spotlight.html">Topics</a>
     <a href="factchecks.html">Fact-checks</a>
+    <a class="tool" href="reel.html">Weekly</a>
+    <a class="tool" href="receipts.html">Receipts</a>
+    <a class="tool" href="chatvs.html">Chat vs Hasan</a>
+    <a class="tool" href="quiz.html">Quiz</a>
     <a class="tool" href="index.html">Search</a>
     <a class="tool" href="videos.html">All streams</a>
     <a class="tool" href="about.html">About</a>

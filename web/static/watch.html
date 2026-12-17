@@ -1,6 +1,8 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Watch · VOD archive</title><link rel="stylesheet" href="style.css?v=2026121101"></head>
+<title>Watch · thehasanproject</title><link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Public+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@500&display=swap">
+<link rel="stylesheet" href="style.css?v=2026121701"></head>
 <body><main class="watch" data-pane="transcript">
   <nav id="panes" class="tabs" aria-label="Show">
     <button type="button" data-pane="transcript" class="on">Transcript</button>
@@ -29,7 +31,7 @@
     <div id="chat" role="log" aria-live="off" aria-label="Chat" tabindex="0"><div class="note" style="padding:10px">No chat for this moment.</div></div>
   </div>
 </main>
-<script src="common.js?v=2026112702"></script>
+<script src="common.js?v=2026121701"></script>
 <script>
 const params = new URLSearchParams(location.search);
 const VID = params.get('v'), T0 = Math.max(+params.get('t') || 0, 0);
@@ -242,7 +244,7 @@ function tick() {
     const r = await api('/api/videos/' + encodeURIComponent(VID));
     video = r.video; turns = r.turns; muted = r.muted;
   } catch (e) { return $('#title').textContent = 'Could not load this video: ' + e.message; }
-  document.title = `${video.title || VID} · VOD archive`;
+  document.title = `${video.title || VID} · thehasanproject`;
   $('#title').textContent = `${fmtDate(video.upload_date)} ${video.title || VID}`;
   if (/^https?:\/\//.test(video.source_url || '')) $('#source').href = video.source_url; else $('#source').hidden = true;
   renderTranscript();

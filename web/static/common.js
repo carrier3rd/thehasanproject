@@ -138,7 +138,9 @@ async function loadConfig() {
 
 async function chrome(active) {
   const cfg = await loadConfig();
-  const link = (href, text) => el('a', { href, text, style: active === href ? 'font-weight:600' : null,
+  // the same header as the home page (thisweek.html) on every page: the brand with its prompt, the main links in
+  // bold, the rest lighter (owner, Dec 17 2026: every page should look like the main page)
+  const link = (href, text, tool) => el('a', { href, text, class: tool ? 'tool' : null,
     'aria-current': active === href ? 'page' : null });
   // every page but the search page itself gets a search box in the header; it opens the search page
   const box = ['index.html', 'home.html'].includes(active) ? null : el('form', { class: 'hsearch', action: 'index.html', role: 'search' },
@@ -146,16 +148,19 @@ async function chrome(active) {
     el('input', { type: 'hidden', name: 'tab', value: 'transcripts' }));
   const main = document.querySelector('main');
   if (main && !main.id) main.id = 'main';
-  document.body.prepend(el('a', { class: 'skip', href: '#main', text: 'Skip to content' }), el('header', { role: 'banner' },
-    el('a', { href: '/', class: 'brand', text: 'The Hasan Project', 'aria-label': 'The Hasan Project home' }),
-    // one row; on a phone it scrolls sideways instead of wrapping onto three lines
-    el('nav', { class: 'mainnav', 'aria-label': 'Main' },
-      link('reel.html', 'Weekly'), link('spotlight.html', 'Spotlight'), link('receipts.html', 'Receipts'),
-      link('chatvs.html', 'Chat vs Hasan'), link('quiz.html', 'Quiz'), link('factchecks.html', 'Fact-checks'),
-      link('videos.html', 'Videos'), link('index.html', 'Search'), link('about.html', 'About')), box,
-    cfg.mode === 'admin' ? link('flags.html', 'Reports') : null,
-    cfg.mode === 'admin' ? link('review.html', 'Review receipts') : null,
-    cfg.mode === 'admin' ? el('span', { class: 'badge', text: 'ADMIN · private' }) : null));
+  const brand = el('a', { href: '/', class: 'brand', 'aria-label': 'thehasanproject home' }, 'thehasanproject',
+    el('span', { class: 'prompt', 'aria-hidden': 'true' }, '>', el('i', { text: '_' })));
+  document.body.prepend(el('a', { class: 'skip', href: '#main', text: 'Skip to content' }), el('header', { role: 'banner', class: 'site' },
+    el('div', { class: 'in' }, brand,
+      // one row; on a phone it scrolls sideways instead of wrapping onto three lines
+      el('nav', { class: 'mainnav main', 'aria-label': 'Main' },
+        link('/', 'Latest'), link('spotlight.html', 'Topics'), link('factchecks.html', 'Fact-checks'),
+        link('reel.html', 'Weekly', true), link('receipts.html', 'Receipts', true), link('chatvs.html', 'Chat vs Hasan', true),
+        link('quiz.html', 'Quiz', true), link('index.html', 'Search', true), link('videos.html', 'All streams', true),
+        link('about.html', 'About', true)), box,
+      cfg.mode === 'admin' ? link('flags.html', 'Reports') : null,
+      cfg.mode === 'admin' ? link('review.html', 'Review receipts') : null,
+      cfg.mode === 'admin' ? el('span', { class: 'badge', text: 'ADMIN · private' }) : null)));
   // "● Live" in the menu while a live draft transcript is on (live.html; PC live_pc.py, 2026-12-04): while the stream
   // is on and updated in the last 45 min, or for 6 h after it ended (until the full transcript replaces it)
   api('/api/features/live').then(lv => {
@@ -164,7 +169,7 @@ async function chrome(active) {
     const nav = document.querySelector('.mainnav');
     if (nav && !nav.querySelector('.livelink')) nav.prepend(el('a', { href: 'live.html', class: 'livelink',
       text: lv.ended ? 'Last stream (draft)' : '● Live', 'aria-current': active === 'live.html' ? 'page' : null,
-      style: 'color:#e2521c;font-weight:600' }));
+      style: 'color:var(--accent);font-weight:700' }));
   }).catch(() => {});
   const cur = document.querySelector('.mainnav [aria-current]');
   if (cur) requestAnimationFrame(() => cur.scrollIntoView({ block: 'nearest', inline: 'center' }));
