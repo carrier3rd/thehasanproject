@@ -130,3 +130,26 @@ def test_site_marks_only_still_false_checks():
     out = egregious.attach(r, eg)
     assert [f["id"] for f in out["fact_checks"] if "egregious" in f] == ["a"]
     assert out["fact_checks"][0]["egregious"]["why"] == "w"
+
+
+def test_earlier_search_matches_word_forms_and_needs_two_terms(tmp_path):
+    """Version 2 search: 'occupied' finds his earlier 'occupation' line (no stemmer in the index), and a line sharing
+    one ordinary word with the claim is not pulled in."""
+    con = sqlite3.connect(tmp_path / "p.db")
+    con.executescript(publish.PUBLIC_TABLES)
+    con.executemany("INSERT INTO videos(id, title, upload_date) VALUES (?, ?, ?)",
+                    [("va", "a", "20261101"), ("vb", "b", "20261210")])
+    con.executemany("INSERT INTO turns(id, video_id, start, end, speaker, text) VALUES (?, ?, ?, ?, ?, ?)", [
+        (1, "va", 10, 12, "Hasan", "Look, the occupation of Gaza by Israel ended in 2005 when they pulled the settlers."),
+        (2, "va", 600, 602, "Hasan", "Israel is in the news again today, chat."),
+        (3, "va", 900, 902, "Hasan", "Anyway."),
+        (4, "vb", 100, 102, "Hasan", "Israel occupied Gaza the whole time, there was never a withdrawal.")])
+    con.execute("INSERT INTO turns_fts(turns_fts) VALUES ('rebuild')")
+    st = egregious.settings({})
+    f = {"id": "x", "video_id": "vb", "date": "20261210", "t": 100,
+         "claim": "Israel never withdrew from Gaza; it occupied it continuously",
+         "quote": "Israel occupied Gaza the whole time", "correction": "Israel withdrew from Gaza in 2005."}
+    got = "\n".join(egregious.earlier_lines(con, st, f))
+    assert "occupation of Gaza by Israel ended in 2005" in got
+    assert "in the news again today" not in got
+    assert "whole time" not in got                    # the claim itself is not earlier

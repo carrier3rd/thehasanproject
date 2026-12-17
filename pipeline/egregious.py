@@ -27,19 +27,22 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import re
 import sys
 from pathlib import Path
 
 import reel
-from common import get_logger, load_config
+from common import P, get_logger, load_config
 
 log = get_logger("egregious")
 
-VERSION = 1
+VERSION = 2                                   # 2: earlier-lines search rewritten (stems, rarity, 2+ terms)
 TESTS = ["said_correct_before", "corrected_on_stream", "repeated_after_correction"]
 DEFAULTS = {"egregious_effort": "high", "egregious_max_requests": 10, "egregious_min_importance": 3,
-            "egregious_window_s": 900, "egregious_chat_max": 80, "egregious_earlier_lines": 14,
+            "egregious_window_s": 900, "egregious_chat_max": 80, "egregious_earlier_lines": 16,
+            "egregious_terms": 10, "egregious_subject": 3, "egregious_semantic": 6, "egregious_candidates": 800, "egregious_max_df": 0.05, "egregious_anchor_df": 0.005,
+            "egregious_rare_df": 0.00005,
             "egregious_earlier_checks": 6, "egregious_match_s": 120}
 
 RUBRIC = """You review fact-checks of HasanAbi's (Hasan Piker's) Twitch streams for a public archive read by people on
@@ -84,7 +87,10 @@ SCHEMA = {
                 "quote": {"type": "string", "description": "copied exactly from that one line or message"},
                 "note": {"type": "string", "description": "who said it and what it shows, a few words"}}}}}}
 
-STOP = set(reel.STOP) | set("""said says say that this they them their there what which when where while with would
+STOP = set(reel.STOP) | set("""for and the his her him its was are has had did not who how why out off per all any
+one two his hers own get got put way yes lot let say see too use new old took take taken almost nearly around roughly
+three four five six seven eight nine ten hundred thousand dozen course whole entire every never always
+said says say that this they them their there what which when where while with would
 should could have has had into than then very much many more most some such just only also like really people thing
 things percent million billion year years number numbers half""".split())
 
@@ -97,20 +103,77 @@ def out_path(cfg: dict) -> Path:
     return reel.reels_dir(cfg) / "egregious.json"
 
 
-def keywords(*texts: str, n: int = 6) -> list[str]:
-    """The claim's most specific words: longest first, no stop words, no duplicates."""
-    seen, out = set(), []
-    for w in sorted(re.findall(r"[a-z][a-z0-9'-]{3,}", " ".join(texts).lower()), key=len, reverse=True):
-        w = w.strip("'-")
-        if w in STOP or w in seen or len(w) < 4:
+SUFFIXES = ("ations", "ation", "ings", "ing", "ions", "ion", "ized", "ised", "izes", "ises", "ize", "ise", "ments",
+            "ment", "ness", "ally", "ies", "ied", "ers", "ed", "es", "ly", "er", "s", "e", "y")
+
+
+def stem(w: str) -> str:
+    """A crude stem used as an FTS prefix (the index has no stemmer): occupied/occupation/occupy -> occup*,
+    apologized/apology -> apolog*. Never shorter than 5 letters; a shorter word is matched whole (see is_prefix)."""
+    for suf in SUFFIXES:
+        if w.endswith(suf) and len(w) - len(suf) >= 5:
+            return w[: -len(suf)]
+    return w
+
+
+def collapse(ts: list[str]) -> list[str]:
+    """Drop a term another term already covers as a prefix (militar covers militari), so one word is not counted
+    twice."""
+    return [t for t in ts if not any(o != t and is_prefix(o) and t.startswith(o) for o in ts)]
+
+
+def is_prefix(t: str) -> bool:
+    """Words of 5+ letters match as prefixes (stems); shorter words and numbers match whole."""
+    return not t.isdigit() and len(t) >= 5
+
+
+def specific(t: str) -> bool:
+    """Can this term anchor a match? Not a number under 100 (28, 30: too common to pin a fact)."""
+    return not (t.isdigit() and int(t) < 100)
+
+
+def terms(*texts: str) -> list[str]:
+    """Search terms from the claim: stems of words of 3+ letters that are not stop words, and numbers of 2+ digits
+    (years, counts, percentages - often the very thing that is wrong). No duplicates, in order of appearance."""
+    out = []
+    for w in re.findall(r"[a-z][a-z'-]{2,}|\d{2,}", " ".join(texts).lower().replace(",", "").replace("’", "'")):
+        w = re.sub(r"'s$", "", w).strip("'-")
+        if not w or w in STOP or "'" in w or (not w.isdigit() and len(w) < 3):
             continue
-        seen.add(w)
-        out.append(w)
-    return out[:n]
+        t = w if w.isdigit() else stem(w)
+        if t not in out:
+            out.append(t)
+    return out
+
+
+def doc_freq(con, ts: list[str]) -> dict[str, int]:
+    """How many transcript lines contain each term (as a prefix for words, exactly for numbers), from the index's
+    own vocabulary; one temp table per connection."""
+    try:
+        con.execute("CREATE VIRTUAL TABLE IF NOT EXISTS temp.turns_vocab USING fts5vocab(main, 'turns_fts', 'row')")
+    except Exception as e:
+        log.warning("vocab: %s", e)
+        return {}
+    out = {}
+    for t in ts:
+        if not is_prefix(t):
+            r = con.execute("SELECT doc FROM temp.turns_vocab WHERE term = ?", (t,)).fetchone()
+        else:
+            r = con.execute("SELECT max(doc), sum(doc) FROM temp.turns_vocab WHERE term >= ? AND term < ?",
+                            (t, t + "\uffff")).fetchone()
+            r = r and (r[1],)
+        out[t] = int(r[0] or 0) if r else 0
+    return out
+
+
+def hits(text: str, ts: list[str]) -> set[str]:
+    """Which terms a line contains (word-start prefix match for words, whole number for numbers)."""
+    low = text.lower().replace(",", "")
+    return {t for t in ts if re.search(rf"\b{re.escape(t)}" + ("" if is_prefix(t) else r"\b"), low)}
 
 
 def overlap(a: str, b: str) -> float:
-    x, y = set(keywords(a, n=40)), set(keywords(b, n=40))
+    x, y = set(terms(a)), set(terms(b))
     return len(x & y) / len(x | y) if x and y else 0.0
 
 
@@ -138,27 +201,116 @@ def line(t: dict, vid: str) -> str:
 
 
 def earlier_lines(con, st, f: dict) -> list[str]:
-    """His earlier transcript lines that share the claim's specific words (full-text search), before the claim: earlier
-    streams, or earlier than the 15-minute window in the same stream. Each with the line before and after it."""
-    words = keywords(f.get("claim", ""), f.get("correction", ""))
-    if len(words) < 2:
+    """His earlier lines on the same specific fact, before the claim (earlier streams, or earlier than the 15-minute
+    window in the same stream), each with the line before and after it.
+
+    Version 2 (owner, 2026-12-17: "fix the keyword search"). Version 1 OR-ed the six longest words, exact forms only,
+    so one long generic word filled every slot and "occupied" never found "occupation". Now: stems as prefixes plus
+    numbers, the rarest terms in the archive first (common words dropped), a wide candidate pull, and each candidate
+    scored by the rarity of the distinct terms it and its neighbour lines (within 20 s) share with the claim. To count,
+    the excerpt must name the claim's subject (one of the 3 rarest words of the claim and his words, not the correction)
+    and hold two specific terms (each in at most 0.5% of all lines: names, places, numbers of 100+), one
+    of them in the line itself; or the line holds one very rare term (a surname like Takaichi). Prefixes only for
+    stems of 5+ letters; contractions dropped."""
+    core = terms(f.get("claim", ""), f.get("quote", ""))
+    ts = collapse(core + [t for t in terms(f.get("correction", "")) if t not in core])
+    if not ts:
         return []
-    q = " OR ".join(f'"{w}"' for w in words)
+    df = doc_freq(con, ts)
+    total = (con.execute("SELECT count(*) FROM turns").fetchone() or [1])[0] or 1
+    cap = max(total * st["egregious_max_df"], 50)  # a floor, so a small archive keeps its words
+    ok = [t for t in ts if 0 < df.get(t, 0) <= cap]
+    subject = set(sorted((t for t in ok if t in core and specific(t)), key=lambda t: df[t])[: st["egregious_subject"]])
+    ts = sorted(subject) + sorted((t for t in ok if t not in subject), key=lambda t: df[t])[: st["egregious_terms"]]
+    if not subject:
+        return []
+    idf = {t: math.log(total / df[t]) for t in ts}
+    q = " OR ".join(f'"{t}"*' if is_prefix(t) else f'"{t}"' for t in ts)
     try:
         rows = con.execute(
-            "SELECT t.id, t.video_id, t.start, v.upload_date FROM turns_fts JOIN turns t ON t.id = turns_fts.rowid "
+            "SELECT t.id, t.video_id, t.start, v.upload_date, t.text FROM turns_fts JOIN turns t ON t.id = turns_fts.rowid "
             "JOIN videos v ON v.id = t.video_id WHERE turns_fts MATCH ? AND t.speaker = 'Hasan' "
             "AND (v.upload_date < ? OR (t.video_id = ? AND t.start < ?)) ORDER BY bm25(turns_fts) LIMIT ?",
-            (q, f["date"], f["video_id"], f["t"] - st["egregious_window_s"], st["egregious_earlier_lines"])).fetchall()
+            (q, f["date"], f["video_id"], f["t"] - st["egregious_window_s"], st["egregious_candidates"])).fetchall()
     except Exception as e:                    # no search index (a fresh database): go without
         log.warning("earlier lines: %s", e)
         return []
-    out = []
-    for r in sorted(rows, key=lambda r: (r[3], r[2])):
-        ctx = con.execute("SELECT start, speaker, text FROM turns WHERE video_id=? AND id BETWEEN ? AND ? ORDER BY start",
-                          (r[1], r[0] - 1, r[0] + 1)).fetchall()
-        out.append(f"-- {r[1]} ({r[3]})\n" + "\n".join(line(dict(start=c[0], speaker=c[1], text=c[2]), r[1]) for c in ctx))
-    return out
+    rare = max(total * st["egregious_rare_df"], 1)
+    anchor = max(total * st["egregious_anchor_df"], 50)  # same floor as cap
+    scored = []
+    for r in rows:
+        ctx = con.execute("SELECT start, speaker, text FROM turns WHERE video_id=? AND id BETWEEN ? AND ? "
+                          "AND abs(start - ?) <= 20 ORDER BY start", (r[1], r[0] - 1, r[0] + 1, r[2])).fetchall()
+        got = hits(" ".join(c[2] for c in ctx), ts)
+        own = hits(r[4], ts)
+        anchors = {t for t in got if df[t] <= anchor and specific(t)}
+        if not (got & subject):
+            continue                          # must be about the claim's own subject, not just the correction's words
+        if (len(anchors) >= 2 and anchors & own) or any(df[t] <= rare and specific(t) for t in own):
+            scored.append((sum(idf[t] for t in got), r, ctx))
+    out, taken = [], []
+    for score, r, ctx in sorted(scored, key=lambda x: -x[0]):
+        if any(v == r[1] and abs(i - r[0]) <= 2 for v, i in taken):
+            continue                          # one excerpt per moment
+        taken.append((r[1], r[0]))
+        out.append((r[3], r[2], f"-- {r[1]} ({r[3]})\n" + "\n".join(
+            line(dict(start=c[0], speaker=c[1], text=c[2]), r[1]) for c in ctx)))
+        if len(out) >= st["egregious_earlier_lines"]:
+            break
+    return [x[2] for x in sorted(out)]
+
+
+_SEM: dict = {}
+
+
+def semantic(cfg):
+    """The site's meaning-search index (index/vecs.npy, bge-small) and its embedder, loaded once per process; None when
+    there is no index (tests, a fresh machine)."""
+    try:
+        key = str(P(cfg, "index"))
+    except (KeyError, TypeError):
+        return None
+    if key not in _SEM:
+        try:
+            import search
+            idx = search.Index(P(cfg, "index"))
+            _SEM[key] = (idx, search.Embedder(cfg)) if len(idx) else None
+        except Exception as e:                # no index or no sentence-transformers: word search only
+            log.warning("meaning search off: %s", e)
+            _SEM[key] = None
+    return _SEM[key]
+
+
+def semantic_moments(con, st, f: dict) -> list[str]:
+    """Earlier ~60 s stretches closest in meaning to the claim and to the accurate version (two searches), before the
+    claim like earlier_lines; only stretches where Hasan speaks; up to egregious_semantic of them. Added in version 2
+    because word search cannot find the same fact said in other words."""
+    sem = st.get("_semantic")
+    if not sem or not st["egregious_semantic"]:
+        return []
+    idx, emb = sem
+    seen, picks = set(), []
+    queries = [f"{f.get('claim', '')} {f.get('quote', '')}".strip(), (f.get("correction") or "").strip()]
+    for q in [q for q in queries if q]:
+        n = 0
+        for i, score in idx.semantic(emb.query(q), 300):
+            if n >= (st["egregious_semantic"] + 1) // 2:
+                break
+            vid, start, end = idx.windows[i]
+            if (vid, start) in seen:
+                continue
+            row = con.execute("SELECT upload_date FROM videos WHERE id=?", (vid,)).fetchone()
+            if not row or not (row[0] < f["date"] or (vid == f["video_id"] and end < f["t"] - st["egregious_window_s"])):
+                continue
+            ts = con.execute("SELECT start, speaker, text FROM turns WHERE video_id=? AND start >= ? AND start < ? "
+                             "ORDER BY start", (vid, start, end)).fetchall()
+            if not any(t[1] == "Hasan" for t in ts):
+                continue
+            seen.add((vid, start))
+            n += 1
+            picks.append((row[0], start, f"-- {vid} ({row[0]}, meaning match {score:.2f})\n" + "\n".join(
+                line(dict(start=t[0], speaker=t[1], text=t[2]), vid) for t in ts)))
+    return [p[2] for p in sorted(picks)]
 
 
 def earlier_checks(st, f: dict, checks: list[dict]) -> list[dict]:
@@ -182,8 +334,9 @@ def request(st, con, f: dict, checks: list[dict]) -> tuple[str, str, str, dict]:
         "\n".join(line(t, f["video_id"]) for t in turns) or "(none)", "",
         f"CHAT around the claim ({f['video_id']}; he may not have seen any of it)",
         "\n".join(f"[{f['video_id']} {m['t']:.0f}s chat] {m['text']}" for m in chat) or "(none)", "",
-        "HIS EARLIER LINES THAT SHARE THE CLAIM'S WORDS",
-        "\n\n".join(earlier_lines(con, st, f)) or "(none found)", "",
+        "EARLIER MOMENTS ON THE SAME SUBJECT (his lines found by word search, then stretches found by meaning search;"
+        " either can be off-topic)",
+        "\n\n".join(earlier_lines(con, st, f) + semantic_moments(con, st, f)) or "(none found)", "",
         "EARLIER FACT-CHECKS OF WHAT LOOKS LIKE THE SAME CLAIM",
         "\n".join(f"- {g['date']} {g['video_id']} at {g['t']:.0f}s, {g['verdict']}: {g.get('claim', '')} "
                   f"(his words: \"{g.get('quote', '')}\")" for g in prior) or "(none)"]
@@ -267,6 +420,7 @@ def run(cfg, max_requests: int | None = None) -> dict:
     con = reel.public_db(cfg)
     try:
         todo = [f for f in fs if not reel.usable(reel.cache_get(cfg, "egregious", key_of(st, f)))]
+        st["_semantic"] = semantic(cfg) if todo[:cap] else None    # 170 MB of vectors: only when asking
         need = [request(st, con, f, checks) for f in todo[:cap]]
         print(f"egregious: {len(fs)} false claims of importance {st['egregious_min_importance']}+, "
               f"{len(fs) - len(todo)} answered, {len(todo)} to go; asking {len(need)} now", flush=True)
