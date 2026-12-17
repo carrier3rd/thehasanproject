@@ -570,22 +570,34 @@ function clipCard(c) {
 const isBad = f => f.verdict === 'false' || f.verdict === 'misleading';
 // claims rated 1-2 for importance are checked and kept, but folded away rather than listed openly (owner, Nov 27 2026)
 const isLow = f => f.importance != null && f.importance < 3;
-const badFirst = (a, b) => (a.verdict === 'false' ? 0 : 1) - (b.verdict === 'false' ? 0 : 1) || a.date.localeCompare(b.date) || a.t - b.t;
+// newest stream first, then false before misleading, then the more important claim (owner, Dec 17 2026:
+// "false claims and yesterday's claims first", last week's must not be the first thing seen)
+const sev = f => f.verdict === 'false' ? 0 : f.verdict === 'misleading' ? 1 : 2;
+const badFirst = (a, b) => b.date.localeCompare(a.date) || sev(a) - sev(b) || (+b.importance || 0) - (+a.importance || 0) || a.t - b.t;
+let SHOWN = new Set();   // fact-check ids already in the top section; the last-week feed below skips them
 async function getJSON(u) { const r = await fetch(u, { cache: 'no-cache' }); if (!r.ok) throw new Error(r.status); return r.json(); }
 
+// The top section is every check of this week so far (Sun to today), newest stream first. Before the week's first
+// stream is checked (a Sunday), it falls back to the newest checked day of the week before.
 async function loadChecks(latestDay) {
   const weeks = (await getJSON('/api/reels')).weeks || [];
   if (!weeks.length) return;
-  const cur = await getJSON('/api/reels/' + weeks[0].week);
-  const all = cur.fact_checks || [];
-  const day = latestDay || all.reduce((m, f) => (f.date > m ? f.date : m), '');
-  const fs = all.filter(f => f.date === day), main = fs.filter(f => !isLow(f)), low = fs.filter(isLow).sort(badFirst);
-  const bad = main.filter(isBad).sort(badFirst), ok = main.filter(f => !isBad(f));
+  let wk = weeks[0].week, cur = await getJSON('/api/reels/' + wk), all = cur.fact_checks || [], fs = all;
+  if (!fs.length && weeks[1]) {
+    wk = weeks[1].week; cur = await getJSON('/api/reels/' + wk); all = cur.fact_checks || [];
+    const d = all.reduce((m, f) => (f.date > m ? f.date : m), '');
+    fs = all.filter(f => f.date === d);
+  }
+  const days = [...new Set(fs.map(f => f.date))].sort().reverse();
+  const day = latestDay || days[0] || '';
+  const pending = day && !days.includes(day) && (!days.length || day > days[0]);
+  const main = fs.filter(f => !isLow(f)), low = fs.filter(isLow).sort(badFirst);
+  const bad = main.filter(isBad).sort(badFirst), ok = main.filter(f => !isBad(f)).sort(badFirst);
   const nLow = v => low.filter(f => f.verdict === v).length;
   const n = v => fs.filter(f => f.verdict === v).length;
-  $('#checks-when').textContent = `Fact-checks · ${dayLabel(day)}`;
-  $('#checks-h').textContent = `What he got wrong on ${plainDay(day)}`;
   if (!fs.length) {
+    $('#checks-when').textContent = `Fact-checks · ${dayLabel(day)}`;
+    $('#checks-h').textContent = `What he got wrong on ${plainDay(day)}`;
     // the automatic checks can be paused (Claude unavailable): then don't promise "within a few hours"
     const st = await getJSON('/api/status').catch(() => ({}));
     $('#checks-lede').textContent = st.paused_since ? 'Fact-checks for this stream are pending.' :
@@ -593,13 +605,21 @@ async function loadChecks(latestDay) {
     $('#checks-nov25').replaceChildren(); $('#checks-right').replaceChildren();
     return;
   }
-  $('#checks-lede').textContent = `Claude checked ${fs.length} factual claim${fs.length === 1 ? '' : 's'} from the stream against sources found by web search: ` +
-    `${n('false')} false, ${n('misleading')} misleading. Sources are under each card.` +
-    (low.length ? ` ${low.length} lower-importance claim${low.length === 1 ? ' is' : 's are'} folded at the end.` : '');
+  SHOWN = new Set(fs.map(f => f.id));
+  const many = days.length > 1;
+  $('#checks-when').textContent = many ? `Fact-checks · ${dayLabel(days[days.length - 1])} – ${dayLabel(days[0])} · ${days.length} streams`
+    : `Fact-checks · ${dayLabel(days[0])}`;
+  $('#checks-h').textContent = many ? 'What he got wrong this week' : `What he got wrong on ${plainDay(days[0])}`;
+  $('#checks-lede').textContent = `Claude checked ${fs.length} factual claim${fs.length === 1 ? '' : 's'} from ${many ? `${days.length} streams` : 'the stream'} ` +
+    `against sources found by web search: ${n('false')} false, ${n('misleading')} misleading. ` +
+    (many ? 'Newest stream first, false before misleading. ' : '') + 'Sources are under each card.' +
+    (low.length ? ` ${low.length} lower-importance claim${low.length === 1 ? ' is' : 's are'} folded at the end.` : '') +
+    (pending ? ` The ${plainDay(day)} stream is still being fact-checked.` : '');
   // the false/misleading ones with a clip (Wrong on camera) get "Play the clip"
   const ids = new Set(all.map(f => f.id));
-  const clipOf = new Map((cur.wrong || []).filter(x => ids.has(x.fact_id)).map((x, i) => [x.fact_id, `reel.html?week=${weeks[0].week}&wrong=${i + 1}`]));
-  $('#checks-nov25').replaceChildren(...(bad.length ? bad.map(f => card({ ...factCard(f), clip: clipOf.get(f.id) })) : [el('p', { text: 'Nothing false or misleading on this stream.' })]));
+  const clipOf = new Map((cur.wrong || []).filter(x => ids.has(x.fact_id)).map((x, i) => [x.fact_id, `reel.html?week=${wk}&wrong=${i + 1}`]));
+  $('#checks-nov25').replaceChildren(...(bad.length ? bad.map(f => card({ ...factCard(f), clip: clipOf.get(f.id) }))
+    : [el('p', { text: `Nothing false or misleading on ${many ? 'these streams' : 'this stream'}.` })]));
   $('#checks-right').replaceChildren(ok.length ? el('details', { class: 'more gotright' },
     el('summary', { text: `Got right: ${n('accurate') + n('mostly_accurate')} (${n('accurate')} accurate, ${n('mostly_accurate')} mostly accurate)` +
       (n('unsupported') ? ` · ${n('unsupported')} unsupported` : '') }),
@@ -619,7 +639,7 @@ async function loadWeek() {
   const fs = r.fact_checks || [], clips = r.clips || [];
   const byId = new Map(fs.map(f => [f.id, f]));
   const wrong = (r.wrong || []).filter(x => byId.has(x.fact_id));   // a withdrawn check drops its clip too
-  const shown = new Set(wrong.map(x => x.fact_id));
+  const shown = new Set([...wrong.map(x => x.fact_id), ...SHOWN]);
   // the false/misleading checks without a clip of their own (two checks of the same words share one card)
   const bad = fs.filter(f => isBad(f) && !isLow(f) && !shown.has(f.id) &&
     !wrong.some(x => x.video_id === f.video_id && Math.abs(x.t - f.t) < 20)).sort(badFirst);
@@ -634,7 +654,11 @@ async function loadWeek() {
     stat('Got right', el('div', { class: 'v', text: String(fs.length - nf - nm - nu) }), 'accurate or mostly accurate'),
     stat('On the record', el('div', { class: 'v', text: String(wrong.length + clips.length) }),
       `${wrong.length} wrong on camera, ${clips.length} other clip${clips.length === 1 ? '' : 's'}`));
-  CARDS.splice(0, CARDS.length, ...wrong.map((x, i) => wrongCard(x, byId.get(x.fact_id), w.week, i)), ...clips.map(clipCard),
+  // wrong-on-camera cards newest first, false first (i stays the reel's own index for the clip link); any already
+  // shown in the top section are left out
+  const wrongCards = wrong.map((x, i) => [x, i]).filter(([x]) => !SHOWN.has(x.fact_id))
+    .sort(([a], [b]) => badFirst(byId.get(a.fact_id), byId.get(b.fact_id))).map(([x, i]) => wrongCard(x, byId.get(x.fact_id), w.week, i));
+  CARDS.splice(0, CARDS.length, ...wrongCards, ...[...clips].sort((a, b) => (b.date || '').localeCompare(a.date || '')).map(clipCard),
     ...bad.map(factCard), ...CARDS.filter(c => c.placeholder));
   placeBlind();
 }
