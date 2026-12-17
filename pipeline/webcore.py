@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from common import ROOT, Anchors, P, cfg_file
 from search import Index, fts_execute, fts_match, hybrid, window_results
 import chatflags
+import egregious
 import features
 import feedback
 import voicetest
@@ -656,9 +657,16 @@ def create_app(cfg: dict, mode: str = "public") -> FastAPI:
         if reels is None or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", week) or not (reels / f"{week}.json").is_file():
             return None
         try:
-            return feedback.apply_corrections(cfg, json.loads((reels / f"{week}.json").read_text(encoding="utf-8")))
+            r = feedback.apply_corrections(cfg, json.loads((reels / f"{week}.json").read_text(encoding="utf-8")))
         except (OSError, ValueError):
             return None
+        # egregious.py: a false claim the archive shows he knew better about (owner, 2026-12-17). Marked only while
+        # the check's verdict is still false (a correction or withdrawal drops it) and only with verified evidence
+        try:
+            eg = json.loads((reels / "egregious.json").read_text(encoding="utf-8")).get("checks", {})
+        except (OSError, ValueError, AttributeError):
+            eg = {}
+        return egregious.attach(r, eg)
 
     flag_hits: dict[str, deque] = defaultdict(deque)
 

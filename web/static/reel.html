@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Weekly reel · thehasanproject</title><link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=Public+Sans:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@500&display=swap">
-<link rel="stylesheet" href="style.css?v=2026121701"></head>
+<link rel="stylesheet" href="style.css?v=2026121702"></head>
 <body><main class="reel">
   <h1 class="sr-only">Weekly reel</h1>
   <p class="intro">Each week, Claude reads every line of every stream and picks the moments worth a look, with the chat at the time and fact-checks of his claims.</p>
@@ -365,8 +365,9 @@ function tally(counts, order) {
 }
 function factCard(f) {
   const src = (f.sources || []).filter(x => safeUrl(x.url));
-  return el('article', { class: 'fact', id: f.id },
-    el('div', { class: 'cmeta' }, vbadge(f.verdict), el('span', { class: 'tag', text: f.topic.replace(/_/g, ' ') }),
+  const eg = f.egregious;   // egregious.py: false, and the archive shows he knew better (owner, 2026-12-17)
+  return el('article', { class: 'fact' + (eg ? ' egregious' : ''), id: f.id },
+    el('div', { class: 'cmeta' }, eg ? el('span', { class: 'verdict v-egregious', text: 'Egregious' }) : null, vbadge(f.verdict), el('span', { class: 'tag', text: f.topic.replace(/_/g, ' ') }),
       el('span', { class: 'tag', text: `${f.confidence} confidence` })),
     correctionNote(f),
     el('h3', { text: f.claim }),
@@ -374,6 +375,9 @@ function factCard(f) {
       document.createTextNode(` · ${f.stream_title}`)),
     el('blockquote', { text: `“${f.quote}”` }),
     f.correction ? el('p', {}, el('b', { text: 'What’s accurate: ' }), document.createTextNode(f.correction)) : null,
+    eg ? el('div', { class: 'knew' }, el('b', { text: 'How we know he knew' }), eg.why ? el('p', { text: eg.why }) : null,
+      ...eg.evidence.map(e => el('p', {}, el('a', { href: watchUrl(e.video_id, Math.max(e.t - 5, 0)), text: `${fmtDate(e.date)} · ${fmtTime(e.t)}` }),
+        document.createTextNode(` · ${e.source === 'chat' ? 'chat: ' : ''}“${e.quote}”${e.note ? ` (${e.note})` : ''}`)))) : null,
     f.explanation ? el('p', { class: 'fx', text: f.explanation }) : null,
     src.length ? el('ul', { class: 'cex' }, ...src.map(x => el('li', {}, el('a', { href: safeUrl(x.url), target: '_blank', rel: 'noopener noreferrer nofollow', text: x.title || x.url })))) : null,
     el('div', { class: 'row' }, shareButton(f, `${VERDICT[f.verdict]}: ${f.claim}`)),

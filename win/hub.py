@@ -256,6 +256,9 @@ def reel() -> int:
     for w in weeks:
         ok = step("pipeline/reel.py", "build", "--week", w, "--yes", "--latest-first") and ok
     step("pipeline/report_tags.py", "run")   # the topic reports (Fact-checks page) take in the new fact-checks
+    # the egregious check of new false claims (egregious.py, owner 2026-12-17): a few Claude requests an hour, newest
+    # claim first, cached per claim, before the lower-importance backfill below
+    step("pipeline/egregious.py", "run")
     # then, with what is left of the hour, the backfill of older streams' lower-importance claims (level 4 work: it
     # stops by itself when the week in progress has new work, after 35 minutes, or on a usage limit)
     if ok and step("pipeline/reel.py", "lowfill", "--minutes", "35"):

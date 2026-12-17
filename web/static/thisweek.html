@@ -100,6 +100,13 @@ h1 em { font-style: normal; color: var(--accent) }
   border: 2px solid var(--c); padding: 5px 8px 4px; border-radius: 4px; transform: rotate(-2deg); display: inline-block; }
 .stamp.false { --c: var(--false) } .stamp.misleading { --c: var(--misleading) } .stamp.blind { --c: var(--blind) }
 .stamp.chat { --c: var(--chat) } .stamp.receipt { --c: var(--receipt) }
+/* egregious (egregious.py, owner Dec 17 2026): false, and the archive shows he knew better. A filled stamp, a red edge */
+.stamp.egregious { --c: var(--false); background: var(--false); color: var(--surface) }
+.card[data-kind="egregious"] { border-color: var(--false); box-shadow: inset 4px 0 0 var(--false) }
+.knew { display: grid; gap: 6px; border: 1px solid var(--false); border-radius: 8px; padding: 10px 12px }
+.knew b { font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--false) }
+.knew p { margin: 0 }
+.knew .ev { font-size: 14.5px } .knew .ev .who2 { color: var(--ink-3) }
 .when { font-size: 13px; color: var(--ink-3) }
 .card h2 { font: 700 21px/1.2 var(--display); letter-spacing: -.01em; margin: 0; text-wrap: balance }
 blockquote { margin: 0; background: var(--quote-bg); border-radius: 8px; padding: 12px 14px; font-size: 16.5px; line-height: 1.5 }
@@ -295,7 +302,7 @@ const ts = s => { s = Math.floor(s); const h = Math.floor(s / 3600), m = Math.fl
   return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
 
 const KINDS = {
-  false: ['False', 'false', 'Fact-checks'], misleading: ['Misleading', 'misleading', 'Fact-checks'],
+  egregious: ['Egregious', 'egregious', 'Fact-checks'], false: ['False', 'false', 'Fact-checks'], misleading: ['Misleading', 'misleading', 'Fact-checks'],
   record: ['On the record', '', 'On the record'], wrong: ['Wrong on camera', 'false', 'On the record'], blind: ['Blindspot', 'blind', 'Blindspots'],
   chat: ['Chat', 'chat', 'Chat'], receipt: ['Receipt', 'receipt', 'Receipts'],
   accurate: ['Accurate', '', 'Fact-checks'], mostly_accurate: ['Mostly accurate', '', 'Fact-checks'],
@@ -380,6 +387,13 @@ function card(c) {
     el('div', {}, el('blockquote', {}, el('span', { class: 'who', text: 'Hasan' }), '“' + c.hasan + '”')),
     el('div', {}, el('span', { class: 'eyebrow', text: 'Chat' }), el('ul', { class: 'bubbles', 'aria-label': 'Chat messages' }, ...c.chatSaid.map(t => el('li', { text: t }))))));
   if (c.fix) n.append(el('div', { class: 'fix' }, el('b', { text: 'What\'s true' }), el('p', { text: c.fix })));
+  // egregious: why the archive shows he knew, and the verified lines that show it, each linked to its moment
+  if (c.knew) n.append(el('div', { class: 'knew' }, el('b', { text: 'How we know he knew' }),
+    c.knew.why ? el('p', { text: c.knew.why }) : null,
+    ...c.knew.evidence.map(e => el('p', { class: 'ev' },
+      el('a', { href: `${BASE}?v=${encodeURIComponent(e.video_id)}&t=${Math.max(0, Math.floor(e.t - 5))}`, target: '_blank', rel: 'noopener' },
+        `▶ ${dayLabel(e.date)} at ${ts(e.t)}`),
+      ` · ${e.source === 'chat' ? 'chat: ' : ''}“${e.quote}”`, e.note ? el('span', { class: 'who2', text: ` (${e.note})` }) : null))));
   if (c.vs) { const max = Math.max(...c.vs.map(v => v[1]));
     n.append(el('div', { class: 'vs', role: 'img', 'aria-label': c.vs.map(v => v[0] + ': ' + v[2]).join('; ') },
       ...c.vs.flatMap(v => [el('span', { text: v[0] }), el('span', { class: 'track' + (v[3] ? ' hi' : ''), style: 'width:' + Math.max(2, 100 * v[1] / max) + '%' }), el('span', { class: 'num', text: v[2] })])));
@@ -502,14 +516,15 @@ async function loadLatest() {
 // checks the newest stream first. Hand-made extras (question, hours, topics) show only in the week they were made for.
 const plainDay = d => { const x = dayLabel(d); return x ? x.split(' ').slice(1).join(' ') : d; };
 function factCard(f) {
-  return { id: f.id, kind: f.verdict, date: dayLabel(f.date), vid: f.video_id, t: Math.max(0, Math.floor(+f.t - 5)),
+  return { id: f.id, kind: f.egregious ? 'egregious' : f.verdict, knew: f.egregious || null, date: dayLabel(f.date), vid: f.video_id, t: Math.max(0, Math.floor(+f.t - 5)),
     h: f.claim, quote: f.quote, fix: f.correction, more: f.explanation,
     src: (f.sources || []).filter(x => /^https?:\/\//i.test(x.url || '')).map(x => [x.title || x.url, x.url]) };
 }
 // a false or misleading check with its clip (reel.py wrong_cards): his words, then the correction and sources;
 // "Play the clip" opens it on the Weekly page, whose player falls back to the clock when Twitch has deleted the VOD
 function wrongCard(w, f, week, i) {
-  return { ...factCard(f), id: w.id, kind: 'wrong', date: dayLabel(w.date) + ' · ' + (f.verdict === 'false' ? 'False' : 'Misleading'),
+  return { ...factCard(f), id: w.id, kind: f.egregious ? 'egregious' : 'wrong',
+    date: dayLabel(w.date) + ' · ' + (f.egregious ? 'Wrong on camera' : f.verdict === 'false' ? 'False' : 'Misleading'),
     clip: `reel.html?week=${week}&wrong=${i + 1}` };
 }
 function clipCard(c) {
@@ -521,7 +536,7 @@ const isBad = f => f.verdict === 'false' || f.verdict === 'misleading';
 const isLow = f => f.importance != null && f.importance < 3;
 // newest stream first, then false before misleading, then the more important claim (owner, Dec 17 2026:
 // "false claims and yesterday's claims first", last week's must not be the first thing seen)
-const sev = f => f.verdict === 'false' ? 0 : f.verdict === 'misleading' ? 1 : 2;
+const sev = f => f.egregious ? -1 : f.verdict === 'false' ? 0 : f.verdict === 'misleading' ? 1 : 2;   // egregious above false
 const badFirst = (a, b) => b.date.localeCompare(a.date) || sev(a) - sev(b) || (+b.importance || 0) - (+a.importance || 0) || a.t - b.t;
 let SHOWN = new Set();   // fact-check ids already in the top section; the last-week feed below skips them
 // every request gives up after 15 s, so a stalled one (a phone browser that froze the tab) fails instead of hanging
@@ -566,8 +581,10 @@ async function loadChecks(latestDay) {
     : `Fact-checks · ${dayLabel(days[0])}`;
   $('#checks-h').textContent = many ? 'What he got wrong this week' : `What he got wrong on ${plainDay(days[0])}`;
   $('#checks-lede').textContent = `Claude checked ${fs.length} factual claim${fs.length === 1 ? '' : 's'} from ${many ? `${days.length} streams` : 'the stream'} ` +
-    `against sources found by web search: ${n('false')} false, ${n('misleading')} misleading. ` +
-    (many ? 'Newest stream first, false before misleading. ' : '') + 'Sources are under each card.' +
+    `against sources found by web search: ${n('false')} false` +
+    (fs.some(f => f.egregious) ? ` (${fs.filter(f => f.egregious).length} egregious: he had been told or had said otherwise)` : '') +
+    `, ${n('misleading')} misleading. ` +
+    (many ? 'Newest stream first; egregious, then false, then misleading. ' : '') + 'Sources are under each card.' +
     (low.length ? ` ${low.length} lower-importance claim${low.length === 1 ? ' is' : 's are'} folded at the end.` : '') +
     (pending ? ` The ${plainDay(day)} stream is still being fact-checked.` : '');
   // the false/misleading ones with a clip (Wrong on camera) get "Play the clip"
@@ -598,7 +615,7 @@ async function loadWeek() {
   // not the folded lower-importance ones, most important first, at most WORST_N; two checks of the same words count once
   const WORST_N = 6, worst = [];
   for (const f of fs.filter(f => f.verdict === 'false' && !isLow(f) && !SHOWN.has(f.id))
-         .sort((a, b) => (+b.importance || 0) - (+a.importance || 0) || b.date.localeCompare(a.date) || a.t - b.t))
+         .sort((a, b) => (b.egregious ? 1 : 0) - (a.egregious ? 1 : 0) || (+b.importance || 0) - (+a.importance || 0) || b.date.localeCompare(a.date) || a.t - b.t))
     if (worst.length < WORST_N && !worst.some(g => g.video_id === f.video_id && Math.abs(g.t - f.t) < 20)) worst.push(f);
   const clipIdx = new Map(wrong.map((x, i) => [x.fact_id, [x, i]]));
   const d0 = w.week.replace(/-/g, ''), d1 = w.week_end.replace(/-/g, '');

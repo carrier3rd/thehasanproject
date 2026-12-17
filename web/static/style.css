@@ -542,3 +542,10 @@ button:hover { border-color:var(--ink-3); }
 .verdict.chip[aria-pressed="true"] { background:var(--c); color:var(--surface); border-color:var(--c); }
 .sev { border-radius:4px; font-family:var(--display); letter-spacing:.04em; }
 .stats b { font:800 19px/1 var(--display); }
+
+/* egregious (egregious.py, owner 2026-12-17): a false claim the archive shows he knew better about */
+.verdict.v-egregious { --c:var(--false); background:var(--false); color:var(--surface); }
+.fact.egregious { border-color:var(--false); box-shadow:inset 4px 0 0 var(--false); }
+.knew { display:grid; gap:4px; border:1px solid var(--false); border-radius:8px; padding:10px 12px; margin:8px 0; }
+.knew b { font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--false); }
+.knew p { margin:0; }
