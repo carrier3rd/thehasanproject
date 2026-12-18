@@ -39,6 +39,7 @@ import time
 from pathlib import Path
 
 import claude_gate
+import spellings
 from common import P, get_logger, load_config, make_dirs
 from feedback import unique_ids
 from rhetoric import api_client, read_jsonl
@@ -93,8 +94,15 @@ def norm(s: str) -> str:
 
 
 def quoted(q: str, text_norm: str) -> bool:
-    q = norm(q)
-    return q.strip() != "" and q in text_norm
+    """The quote's words are in the text, as saved or with the approved spelling fixes applied (a quote saved before a
+    fix says "Hassan" where the database now says "Hasan")."""
+    n = norm(q)
+    if n.strip() == "":
+        return False
+    if n in text_norm:
+        return True
+    f = norm(spellings.fix_text(q, spellings.active()))
+    return f != n and f in text_norm
 TOPICS = ["israel_palestine", "us_politics", "elections_and_polls", "economy", "war_and_foreign_policy",
           "other_countries", "media_and_public_figures", "himself_and_his_critics", "history", "science_and_health",
           "other"]

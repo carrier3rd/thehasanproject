@@ -22,6 +22,8 @@ def _claude_state(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("CLAUDE_STATE_FILE", str(d / "claude.json"))
     monkeypatch.setenv("CLAUDE_TOKEN_FILE", str(d / "no-token"))      # never the machine's saved login token
     monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    import spellings                                                  # never the machine's spelling fixes
+    monkeypatch.setattr(spellings, "_ACTIVE", spellings.compile_fixes([]))
 
 
 def seg(start, end, speaker, text, raw=None, score=0.8):

@@ -231,7 +231,7 @@ def find_line(quote: str, turns: list[dict], speakers=("Hasan",)) -> dict | None
     if not q.strip():
         return None
     for t in turns:
-        if t["speaker"] in speakers and q in reel.norm(t["text"]):
+        if t["speaker"] in speakers and reel.quoted(quote, reel.norm(t["text"])):
             return t
     return None
 

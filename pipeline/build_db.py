@@ -8,6 +8,7 @@ import json
 import time
 from collections import defaultdict
 
+import spellings
 from common import Anchors, P, connect_archive, get_logger, load_config, log_failure, make_dirs, spoken
 
 log = get_logger("build_db")
@@ -64,7 +65,8 @@ def load_turns(con, cfg: dict, vid: str, doc: dict) -> int:
     con.execute("INSERT INTO turns_fts(turns_fts, rowid, text, speaker) "
                 "SELECT 'delete', id, text, speaker FROM turns WHERE video_id=?", (vid,))
     con.execute("DELETE FROM turns WHERE video_id=?", (vid,))
-    segs = spoken(doc["segments"], cfg)
+    fx = cfg.get("_spellfix") or spellings.load(cfg)
+    segs = [{**s, "text": spellings.fix_text(s["text"], fx)} for s in spoken(doc["segments"], cfg)]
     turns = merge_turns(segs, media_flags(segs, cfg), cfg["turn_merge_gap_seconds"], cfg.get("turn_max_seconds", float("inf")))
     for t in turns:
         cur = con.execute("INSERT INTO turns(video_id, start, end, speaker, speaker_raw, speaker_score, is_media, text) "
@@ -130,7 +132,10 @@ def build_one(con, cfg: dict, jp) -> tuple[bool, bool]:
     vid = jp.stem
     raw = jp.read_bytes()
     # the filler filter's settings are part of the hash, so changing them reloads every VOD's turns (not its chat)
-    digest = hashlib.sha1(raw + json.dumps(filter_settings(cfg), sort_keys=True).encode()).hexdigest()
+    # the approved spelling fixes (spellings.py) are part of it too: changing the list reloads every VOD's turns
+    cfg.setdefault("_spellfix", spellings.load(cfg))
+    digest = hashlib.sha1(raw + json.dumps({**filter_settings(cfg), "spellfix": cfg["_spellfix"]["sig"]},
+                                           sort_keys=True).encode()).hexdigest()
     audio = P(cfg, "audio")
     ip, mp = audio / f"{vid}.info.json", audio / f"{vid}.meta.json"
     info = json.loads(ip.read_text()) if ip.exists() else {}
