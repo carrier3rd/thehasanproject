@@ -37,7 +37,8 @@ from common import P, get_logger, load_config
 
 log = get_logger("egregious")
 
-VERSION = 2                                   # 2: earlier-lines search rewritten (stems, rarity, 2+ terms)
+VERSION = 3                                   # 2: earlier-lines search rewritten (stems, rarity, 2+ terms)
+                                              # 3: stricter (owner, 2026-12-18): chat he argues with, hedged earlier lines don't count
 TESTS = ["said_correct_before", "corrected_on_stream", "repeated_after_correction"]
 DEFAULTS = {"egregious_effort": "high", "egregious_max_requests": 10, "egregious_min_importance": 3,
             "egregious_window_s": 900, "egregious_chat_max": 80, "egregious_earlier_lines": 16,
@@ -51,11 +52,15 @@ that he knew better when he said it?
 
 Answer egregious = true only if one of these tests is clearly met by evidence in the material given:
 - said_correct_before: he himself stated the accurate version (the substance of the correction) before saying the
-  false claim: on an earlier stream, or earlier in the same stream.
+  false claim: on an earlier stream, or earlier in the same stream. The earlier statement must be plain and assertive;
+  a hedged or tentative earlier line ("I think", "I believe", "maybe", "probably", "I'm not sure", a guess or a
+  question) does not count.
 - corrected_on_stream: on this stream someone told him the claim was wrong - a guest, a person he was speaking with,
   a source he read aloud, or a chat message that he visibly read out or answered in the transcript - and he still made
   the claim (after the correction, or kept repeating it after). Chat he never acknowledges does not count: he cannot
-  be shown to have seen it.
+  be shown to have seen it. Chat (or anyone) he disagrees with or argues back at does not count either: a dispute he
+  rejects is a disagreement, not proof he knew. It counts only if he accepted the correction (agreed, conceded, or
+  repeated the accurate version) and later said the false claim anyway.
 - repeated_after_correction: on an earlier stream he was corrected on this same claim (as above), and he said it again.
 
 Be strict. Evidence must be about the same specific fact, not the general topic. Him changing his mind honestly,
