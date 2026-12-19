@@ -86,3 +86,15 @@ def test_build_db_applies_fixes_and_keeps_the_file(tmp_path):
     assert "Hasan" in text and "Hassan" not in text
     assert tr.read_text() == raw                                     # the transcript file is never changed
     assert "reloaded 0" in run(root, "build_db.py").stdout
+
+
+def test_any_case_rows_match_every_capitalisation_and_write_the_right_form():
+    f = spellings.compile_fixes([
+        {"wrong": "Hassan", "right": "Hasan", "keep_prev": "mehdi", "keep_next": "nasrallah", "any_case": "y"},
+        {"wrong": "Walls", "right": "Waltz", "any_case": ""}])
+    t = spellings.fix_text
+    assert t("hassan and HASSAN and Hassan", f) == "Hasan and Hasan and Hasan"
+    assert t("mehdi hassan, hassan nasrallah", f) == "mehdi hassan, hassan nasrallah"
+    assert t("Tim Walls built walls", f) == "Tim Waltz built walls"
+    assert f["sig"] != spellings.compile_fixes([{"wrong": "Hassan", "right": "Hasan", "keep_prev": "mehdi",
+                                                 "keep_next": "nasrallah"}, {"wrong": "Walls", "right": "Waltz"}])["sig"]

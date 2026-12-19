@@ -362,7 +362,7 @@ KEEP = {"Hassan": ("mehdi", "nasrallah,rouhani,nasrallah's"), "Hassan's": ("mehd
 
 
 def export(proposals: Path, dest: Path) -> dict:
-    """fixes.tsv (spellings.py's list) from the approved rows of proposals.tsv. keep_prev/keep_next already in dest
+    """fixes.tsv (spellings.py's list) from the approved rows of proposals.tsv. keep_prev/keep_next/any_case already in dest
     are kept; new rows get KEEP's. Several approved targets for one wrong form: the first (highest confidence) wins."""
     old = {r["wrong"]: r for r in spellings.read(dest)}
     rows, seen, skipped = [], set(), []
@@ -375,9 +375,10 @@ def export(proposals: Path, dest: Path) -> dict:
             continue
         seen.add(w)
         kp, kn = KEEP.get(w, ("", ""))
+        ac = ""
         if w in old:
-            kp, kn = old[w].get("keep_prev", ""), old[w].get("keep_next", "")
-        rows.append({"wrong": w, "right": right, "keep_prev": kp, "keep_next": kn,
+            kp, kn, ac = old[w].get("keep_prev", ""), old[w].get("keep_next", ""), old[w].get("any_case", "")
+        rows.append({"wrong": w, "right": right, "keep_prev": kp, "keep_next": kn, "any_case": ac,
                      "note": f"{r.get('scope', '')}; {r.get('keep_when', '')}".strip("; ")})
     dest.parent.mkdir(parents=True, exist_ok=True)
     write_tsv(dest, rows, spellings.FIELDS)

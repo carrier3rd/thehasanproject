@@ -7,10 +7,13 @@ rebuilding undoes that fix; the list's contents are part of build_db's per-VOD h
 
 The list is `spellfix_fixes` (default: <private_dir>/spellfix/fixes.tsv), written by `spellfix.py export` from the
 approved (`approve` = y) rows of proposals.tsv. Columns:
-  wrong, right   whole word, case-sensitive ("Hassan" -> "Hasan"; "Hassan's" becomes "Hasan's" too)
+  wrong, right   whole word, case-sensitive unless any_case ("Hassan" -> "Hasan"; "Hassan's" becomes "Hasan's" too)
   keep_prev      words (comma-separated, any case) that, as the word right before, keep the original
                  (Kiev after "chicken" stays Kiev)
   keep_next      the same for the word right after (Hassan before "Nasrallah" stays Hassan)
+  any_case       y: also match the wrong form in any capitalisation ("hassan", "HASSAN"), still writing `right`
+                 as given. Only for rows whose lowercase form is never a real word here (Regent ruling 2026-12-18:
+                 "walls", "mars", "cedar" stay case-sensitive).
 
 Quotes saved before a fix (fact-checks, egregious evidence) still match: reel.quoted also tries the quote with the
 fixes applied.
@@ -23,7 +26,7 @@ import json
 import re
 from pathlib import Path
 
-FIELDS = ["wrong", "right", "keep_prev", "keep_next", "note"]
+FIELDS = ["wrong", "right", "keep_prev", "keep_next", "any_case", "note"]
 _ACTIVE: dict | None = None
 
 
@@ -50,18 +53,22 @@ def read(path: Path | None) -> list[dict]:
 
 def compile_fixes(rows: list[dict]) -> dict:
     """{"map": wrong -> (right, keep_prev set, keep_next set), "re": one alternation, longest first, "sig": hash}."""
-    m = {}
+    m, ci = {}, {}
     for r in rows:
         w = r["wrong"].strip()
         split = lambda s: {x.strip().lower() for x in (s or "").split(",") if x.strip()}
         m[w] = (r["right"].strip(), split(r.get("keep_prev")), split(r.get("keep_next")))
-    sig = hashlib.sha1(json.dumps(sorted((k, v[0], sorted(v[1]), sorted(v[2])) for k, v in m.items()))
+        if (r.get("any_case") or "").strip().lower() == "y":
+            ci.setdefault(w.lower(), m[w])
+    anycase = {w for w in m if w.lower() in ci and ci[w.lower()] is m[w]}
+    sig = hashlib.sha1(json.dumps(sorted((k, v[0], sorted(v[1]), sorted(v[2]), k in anycase) for k, v in m.items()))
                        .encode()).hexdigest()[:12] if m else ""
     rx = None
     if m:
-        alt = "|".join(re.escape(w) for w in sorted(m, key=len, reverse=True))
+        alt = "|".join(f"(?i:{re.escape(w)})" if w in anycase else re.escape(w)
+                       for w in sorted(m, key=len, reverse=True))
         rx = re.compile(rf"(?<![\w])({alt})(?![\w])")
-    return {"map": m, "re": rx, "sig": sig}
+    return {"map": m, "ci": ci, "re": rx, "sig": sig}
 
 
 def load(cfg: dict) -> dict:
@@ -77,7 +84,8 @@ def fix_text(text: str, fx: dict | None) -> str:
         return text
 
     def sub(mo):
-        right, kp, kn = fx["map"][mo.group(1)]
+        w = mo.group(1)
+        right, kp, kn = fx["map"].get(w) or fx["ci"][w.lower()]
         if kp:
             p = _PREV.search(text[:mo.start()])
             if p and p.group(1).lower() in kp:
