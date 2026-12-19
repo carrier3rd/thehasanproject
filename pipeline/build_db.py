@@ -132,9 +132,15 @@ def build_one(con, cfg: dict, jp) -> tuple[bool, bool]:
     vid = jp.stem
     raw = jp.read_bytes()
     # the filler filter's settings are part of the hash, so changing them reloads every VOD's turns (not its chat)
-    # the approved spelling fixes (spellings.py) are part of it too: changing the list reloads every VOD's turns
+    # the spelling fixes (spellings.py) that can touch this VOD are part of it too: a fix whose wrong form never
+    # occurs in this VOD's text does not reload it (spellings.vod_sig; before 2026-12-19 any list change reloaded all)
     cfg.setdefault("_spellfix", spellings.load(cfg))
-    digest = hashlib.sha1(raw + json.dumps({**filter_settings(cfg), "spellfix": cfg["_spellfix"]["sig"]},
+    try:
+        texts = [s.get("text", "") for s in json.loads(raw).get("segments", [])]
+    except (ValueError, AttributeError):
+        texts = [raw.decode("utf-8", "replace")]
+    digest = hashlib.sha1(raw + json.dumps({**filter_settings(cfg),
+                                            "spellfix": spellings.vod_sig(texts, cfg["_spellfix"])},
                                            sort_keys=True).encode()).hexdigest()
     audio = P(cfg, "audio")
     ip, mp = audio / f"{vid}.info.json", audio / f"{vid}.meta.json"

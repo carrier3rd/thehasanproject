@@ -98,3 +98,26 @@ def test_any_case_rows_match_every_capitalisation_and_write_the_right_form():
     assert t("Tim Walls built walls", f) == "Tim Waltz built walls"
     assert f["sig"] != spellings.compile_fixes([{"wrong": "Hassan", "right": "Hasan", "keep_prev": "mehdi",
                                                  "keep_next": "nasrallah"}, {"wrong": "Walls", "right": "Waltz"}])["sig"]
+
+
+def test_vod_sig_counts_only_fixes_that_occur_in_the_vod():
+    f = spellings.compile_fixes([{"wrong": "Hassan", "right": "Hasan", "any_case": "y"},
+                                 {"wrong": "Zoran", "right": "Zohran"}])
+    g = spellings.compile_fixes([{"wrong": "Hassan", "right": "Hasan", "any_case": "y"},
+                                 {"wrong": "Zoran", "right": "Zohran"}, {"wrong": "Walls", "right": "Waltz"}])
+    texts = ["hassan here", "Zoran won"]
+    assert spellings.vod_sig(texts, f) == spellings.vod_sig(texts, g)    # a fix this VOD never has: same sig
+    assert spellings.vod_sig(texts + ["Walls said"], f) != spellings.vod_sig(texts + ["Walls said"], g)
+    assert spellings.vod_sig(["nothing to fix"], f) == ""
+    h = spellings.compile_fixes([{"wrong": "Hassan", "right": "Hassan Abi", "any_case": "y"},
+                                 {"wrong": "Zoran", "right": "Zohran"}])
+    assert spellings.vod_sig(texts, f) != spellings.vod_sig(texts, h)    # changing a fix it has: new sig
+
+
+def test_build_db_skips_vods_a_new_fix_cannot_touch(tmp_path):
+    root, cfg_path, tr = small_project(tmp_path)
+    head = "wrong\tright\tkeep_prev\tkeep_next\tany_case\tnote\n"
+    (root / "fixes.tsv").write_text(head + "Hassan\tHasan\t\t\t\t\n", encoding="utf-8")
+    run(root, "build_db.py")
+    (root / "fixes.tsv").write_text(head + "Hassan\tHasan\t\t\t\t\nKiev\tKyiv\t\t\t\t\n", encoding="utf-8")
+    assert "reloaded 0" in run(root, "build_db.py").stdout            # Kiev never occurs in v7

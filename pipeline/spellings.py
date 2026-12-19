@@ -68,7 +68,25 @@ def compile_fixes(rows: list[dict]) -> dict:
         alt = "|".join(f"(?i:{re.escape(w)})" if w in anycase else re.escape(w)
                        for w in sorted(m, key=len, reverse=True))
         rx = re.compile(rf"(?<![\w])({alt})(?![\w])")
-    return {"map": m, "ci": ci, "re": rx, "sig": sig}
+    ci_key = {w.lower(): w for w in anycase}
+    return {"map": m, "ci": ci, "ci_key": ci_key, "anycase": anycase, "re": rx, "sig": sig}
+
+
+def vod_sig(texts, fx: dict | None) -> str:
+    """Fingerprint of only the fixes whose wrong form occurs in these texts (a VOD's segments).
+    build_db hashes this per VOD, so adding or changing a fix reloads just the VODs it can touch.
+    Over-counts on purpose (a match kept by keep_prev/keep_next still counts); never under-counts."""
+    if not fx or not fx.get("re"):
+        return ""
+    m, hit = fx["map"], set()
+    for t in texts:
+        for mo in fx["re"].finditer(t or ""):
+            w = mo.group(1)
+            hit.add(w if w in m else fx["ci_key"][w.lower()])
+    if not hit:
+        return ""
+    ent = sorted((k, m[k][0], sorted(m[k][1]), sorted(m[k][2]), k in fx["anycase"]) for k in hit)
+    return hashlib.sha1(json.dumps(ent).encode()).hexdigest()[:12]
 
 
 def load(cfg: dict) -> dict:
